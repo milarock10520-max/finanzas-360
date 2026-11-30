@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useMemo, useCallback, lazy, Suspense } from 'react';
-import { LayoutDashboard, CreditCard, Target, Loader2, ClipboardList, PieChart, ArrowRightCircle, BarChart3, Lock, ListTodo, Flame, Sun, CalendarClock, FolderKanban, LayoutGrid, Wallet, TrendingUp, CloudOff, Bell, Mic } from 'lucide-react';
+import { LayoutDashboard, CreditCard, Target, Loader2, ClipboardList, PieChart, ArrowRightCircle, BarChart3, Lock, ListTodo, Flame, Sun, CalendarClock, FolderKanban, LayoutGrid, Wallet, TrendingUp, CloudOff, Bell, Mic, ListChecks } from 'lucide-react';
 import { onAuthStateChanged, GoogleAuthProvider, signInWithPopup, signInWithCredential, signOut } from 'firebase/auth';
 import { FirebaseAuthentication } from '@capacitor-firebase/authentication';
 import { estadoPermisoAvisos, pedirPermisoAvisos, enviarAviso } from './native/notificaciones';
@@ -26,6 +26,7 @@ import { requestGoogleToken } from './lib/google';
 import { Flujo } from './screens/Flujo';
 import { MiDia } from './screens/Inicio';
 import { ModulosView } from './screens/Todo';
+import { TareasRapidas } from './screens/TareasRapidas';
 
 // Pantallas secundarias: se descargan solo al abrirlas (paquete inicial más liviano).
 // Pantallas que se cargan al abrirlas. Con el service worker activo se descargan en
@@ -101,6 +102,9 @@ export default function App() {
     const [coachMemoria, setCoachMemoria] = useState([]);
     const [cuentas, setCuentas] = useState([]);
     const [activos, setActivos] = useState([]);
+    const [tareas, setTareas] = useState([]);
+    // Pestaña con la que abre Metas (el atajo de Inicio abre directo en Personales).
+    const [metasPestana, setMetasPestana] = useState(null);
     const [fotosPatrimonio, setFotosPatrimonio] = useState([]);
     const [reglasAhorro, setReglasAhorro] = useState([]);
     const [recordatorios, setRecordatorios] = useState([]);
@@ -444,6 +448,10 @@ export default function App() {
             setFotosPatrimonio(snap.docs.map(d => ({ id: d.id, ...d.data() }))));
 
         // Activos (carro, computador…): patrimonio que no toca el saldo.
+        // Tareas rápidas (comprar pañales…): viven en la app, sin depender de Google.
+        const unsubTareas = onSnapshot(collection(db, `${basePath}/tareas`), (snap) =>
+            setTareas(snap.docs.map(d => ({ id: d.id, ...d.data() }))));
+
         const unsubActivos = onSnapshot(collection(db, `${basePath}/activos`), (snap) =>
             setActivos(snap.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''))));
 
@@ -457,7 +465,7 @@ export default function App() {
         const unsubHoja = onSnapshot(doc(db, `${basePath}/hoja`, 'config'), (s) =>
             setHojaConfig(s.exists() ? { id: s.data().id, url: s.data().url } : null));
 
-        return () => { unsubTrans(); unsubDeudas(); unsubMetas(); unsubPresupuesto(); unsubLimites(); unsubPasswords(); unsubVaultConfig(); unsubHabitos(); unsubDiario(); unsubRutina(); unsubProyectos(); unsubProyectoItems(); unsubProyectoCredenciales(); unsubCoach(); unsubCoachPerfil(); unsubCoachMemoria(); unsubCuentas(); unsubActivos(); unsubPatrimonio(); unsubReglas(); unsubRecordatorios(); unsubHoja(); };
+        return () => { unsubTrans(); unsubDeudas(); unsubMetas(); unsubPresupuesto(); unsubLimites(); unsubPasswords(); unsubVaultConfig(); unsubHabitos(); unsubDiario(); unsubRutina(); unsubProyectos(); unsubProyectoItems(); unsubProyectoCredenciales(); unsubCoach(); unsubCoachPerfil(); unsubCoachMemoria(); unsubCuentas(); unsubActivos(); unsubTareas(); unsubPatrimonio(); unsubReglas(); unsubRecordatorios(); unsubHoja(); };
     }, [user]);
 
     // --- ACTIONS FIREBASE ---
@@ -647,6 +655,8 @@ export default function App() {
         const pila = pilaRef.current;
         if (pila[pila.length - 1] !== activeTab) pila.push(activeTab);
         if (pila.length > 30) pila.shift();
+        // El atajo de Inicio abre Metas en Personales; al salir, Metas vuelve a abrir como siempre.
+        if (activeTab !== 'metas') setMetasPestana(null);
     }, [activeTab]);
     const volver = () => {
         const pila = pilaRef.current;
@@ -740,13 +750,13 @@ export default function App() {
 
     // Hoja: datos y operaciones siempre al día para el motor. Sincroniza ≈4 s después de
     // cada cambio y cada 45 s (para recoger las ediciones hechas en la hoja).
-    datosHojaRef.current = { transacciones, presupuestoItems, limites, metas: metasVista, deudas, cuentas, activos, habitos, diario, rutina, recordatorios, proyectos, proyectoItems, coachMemoria };
+    datosHojaRef.current = { transacciones, presupuestoItems, limites, metas: metasVista, deudas, cuentas, activos, tareas, habitos, diario, rutina, recordatorios, proyectos, proyectoItems, coachMemoria };
     opsHojaRef.current = { genericAdd, genericUpdate, genericDelete };
     useEffect(() => {
         if (!hojaOn) return;
         const t = setTimeout(correrHoja, 4000);
         return () => clearTimeout(t);
-    }, [hojaOn, correrHoja, transacciones, presupuestoItems, limites, metasVista, deudas, cuentas, activos, habitos, diario, rutina, recordatorios, proyectos, proyectoItems]);
+    }, [hojaOn, correrHoja, transacciones, presupuestoItems, limites, metasVista, deudas, cuentas, activos, tareas, habitos, diario, rutina, recordatorios, proyectos, proyectoItems]);
     useEffect(() => {
         if (!hojaOn) return;
         const id = setInterval(correrHoja, 45000);
@@ -904,7 +914,7 @@ export default function App() {
 
         try {
             setLoading(true);
-            const collections = ['transacciones', 'deudas', 'metas', 'presupuesto', 'limites', 'passwords', 'vault_config', 'habitos', 'diario', 'rutina', 'proyectos', 'proyecto_items', 'proyecto_credenciales', 'coach_mensajes', 'coach_perfil', 'coach_memoria', 'cuentas', 'activos', 'patrimonio', 'reglas_ahorro', 'recordatorios'];
+            const collections = ['transacciones', 'deudas', 'metas', 'presupuesto', 'limites', 'passwords', 'vault_config', 'habitos', 'diario', 'rutina', 'proyectos', 'proyecto_items', 'proyecto_credenciales', 'coach_mensajes', 'coach_perfil', 'coach_memoria', 'cuentas', 'activos', 'tareas', 'patrimonio', 'reglas_ahorro', 'recordatorios'];
             const { getDocs, setDoc, doc } = await import('firebase/firestore');
 
             let totalMigrated = 0;
@@ -984,10 +994,10 @@ export default function App() {
     const TITULOS_MODULO = {
         habitos: 'Hábitos', rutina: 'Rutina semanal', proyectos: 'Proyectos', dashboard: 'Resumen',
         presupuesto: 'Presupuesto', inversiones: 'Inversiones', deudas: 'Deudas', passwords: 'Bóveda', agenda: 'Agenda',
-        cuentas: 'Cuentas', patrimonio: 'Patrimonio', recordatorios: 'Asistente',
+        cuentas: 'Cuentas', patrimonio: 'Patrimonio', recordatorios: 'Asistente', tareas: 'Tareas rápidas',
     };
     // Pantallas rediseñadas que dibujan su propio encabezado (con acciones propias).
-    const HEADER_PROPIO = new Set(['deudas', 'habitos', 'inversiones', 'presupuesto', 'rutina', 'proyectos', 'passwords', 'agenda', 'cuentas', 'patrimonio', 'recordatorios']);
+    const HEADER_PROPIO = new Set(['deudas', 'habitos', 'inversiones', 'presupuesto', 'rutina', 'proyectos', 'passwords', 'agenda', 'cuentas', 'patrimonio', 'recordatorios', 'tareas']);
     const volverTodo = volver;
     const navActivo = ['midia', 'flujo', 'analisis', 'metas'].includes(activeTab) ? activeTab : null;
     const flujoProps = { transacciones, cuentas, reglasAhorro, metas, genericAdd, genericUpdate, genericDelete, prefillData, setPrefillData, pendingBudgetId, setPendingBudgetId, setActiveTab };
@@ -1023,6 +1033,7 @@ export default function App() {
                     <NavItem id="metas" icon={Target} label="Metas" />
 
                     <div className="eyebrow px-4 mb-2 mt-8">Herramientas</div>
+                    <NavItem id="tareas" icon={ListChecks} label="Tareas rápidas" />
                     <NavItem id="agenda" icon={ListTodo} label="Agenda & Tareas" />
                     <NavItem id="proyectos" icon={FolderKanban} label="Proyectos" />
                     <NavItem id="passwords" icon={Lock} label="Contraseñas" />
@@ -1064,20 +1075,21 @@ export default function App() {
                     {activeTab === 'midia' && (
                         <MiDia user={user} habitos={habitos} diario={diario} transacciones={transacciones} presupuestoItems={presupuestoItems} limites={limites} cuentas={cuentas} deudas={deudas}
                             saldoActual={saldoActual} googleToken={googleToken} genericAdd={genericAdd} genericUpdate={genericUpdate} setActiveTab={setActiveTab}
-                            onOpenCoach={() => setCoachSheet(true)} onNuevoMovimiento={(modo) => abrirFlujo(modo, true)} />
+                            onOpenCoach={() => setCoachSheet(true)} onNuevoMovimiento={(modo) => abrirFlujo(modo, true)}
+                            onAbrirMetasPersonales={() => { setMetasPestana('personales'); setActiveTab('metas'); }} tareasPendientes={tareas.filter(t => !t.hecha).length} />
                     )}
                     {activeTab === 'flujo' && <Flujo modo={flujoModo} setModo={setFlujoModo} focusToken={flujoFocus} {...flujoProps} />}
                     {activeTab === 'todo' && (
                         <ModulosView onOpen={setActiveTab} onBack={volver} onLogout={handleLogout} user={user}
                             totalInvertido={totalInvertido} totalDeudaPendiente={totalDeudaPendiente} googleToken={googleToken}
-                            rutina={rutina} proyectos={proyectos} habitos={habitos} vault={vault} cuentas={cuentas} recordatorios={recordatorios} transacciones={transacciones} patrimonioNeto={patrimonioHoy.neto}
+                            rutina={rutina} proyectos={proyectos} habitos={habitos} vault={vault} cuentas={cuentas} recordatorios={recordatorios} transacciones={transacciones} patrimonioNeto={patrimonioHoy.neto} tareas={tareas}
                             hoja={hojaConfig} hojaPermiso={permisoHoja} hojaPuede={!!proveedorHoja} hojaInfo={hojaInfo} onActivarHoja={activarHoja} onSincronizarHoja={correrHoja} onQuitarHoja={quitarHoja} />
                     )}
                     {activeTab === 'analisis' && (
                         <FinancialAnalysis transacciones={transacciones} limites={limites} onAjustarTopes={() => setActiveTab('presupuesto')} />
                     )}
                     {activeTab === 'metas' && (
-                        <GoalTracker metas={metasVista} inversiones={transacciones.filter(esPosicionInversion)} onAportarInversion={agregarAporteInversion} transacciones={transacciones} habitos={habitos} reglas={reglasAhorro} setActiveTab={setActiveTab} genericAdd={genericAdd} genericUpdate={genericUpdate} genericDelete={genericDelete} />
+                        <GoalTracker key={metasPestana || 'financieras'} vistaInicial={metasPestana || 'financieras'} metas={metasVista} inversiones={transacciones.filter(esPosicionInversion)} onAportarInversion={agregarAporteInversion} transacciones={transacciones} habitos={habitos} reglas={reglasAhorro} setActiveTab={setActiveTab} genericAdd={genericAdd} genericUpdate={genericUpdate} genericDelete={genericDelete} />
                     )}
                     {TITULOS_MODULO[activeTab] && (
                         <>
@@ -1095,6 +1107,7 @@ export default function App() {
                                 {activeTab === 'cuentas' && <CuentasView cuentas={cuentas} transacciones={transacciones} genericAdd={genericAdd} genericUpdate={genericUpdate} genericDelete={genericDelete} onBack={volverTodo} />}
                                 {activeTab === 'deudas' && <DebtManager deudas={deudas} genericAdd={genericAdd} genericUpdate={genericUpdate} genericDelete={genericDelete} onBack={volverTodo} />}
                                 {activeTab === 'passwords' && <PasswordVault passwords={passwords} vault={vault} genericAdd={genericAdd} genericUpdate={genericUpdate} genericDelete={genericDelete} user={user} db={db} onBack={volverTodo} />}
+                                {activeTab === 'tareas' && <TareasRapidas tareas={tareas} genericAdd={genericAdd} genericUpdate={genericUpdate} genericDelete={genericDelete} onBack={volverTodo} />}
                                 {activeTab === 'agenda' && <ProductivityHub genericAdd={genericAdd} genericUpdate={genericUpdate} genericDelete={genericDelete} googleToken={googleToken} setGoogleToken={setGoogleToken} onBack={volverTodo} />}
                             </div>
                         </>

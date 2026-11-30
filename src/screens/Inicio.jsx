@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
-import { TrendingUp, TrendingDown, CreditCard, Calendar, Save, PieChart, Sparkles, Circle, Clock, Smile, CalendarClock, ChevronRight, ArrowUp, ArrowDown, LayoutGrid, Check, Frown, Meh, Annoyed, Laugh } from 'lucide-react';
+import { TrendingUp, TrendingDown, ListChecks, Target, Calendar, Save, Sparkles, Circle, Clock, Smile, CalendarClock, ChevronRight, ArrowUp, ArrowDown, LayoutGrid, Check, Frown, Meh, Annoyed, Laugh } from 'lucide-react';
 import { ThemeToggle, CountUp, Sparkline, fmtCOP } from '../ui/f360.jsx';
 import { calcularAlertasCoach } from '../coach/Coach';
 import { MOODS, dateKey, esGastoConsumo, proximaFechaPago, sumaMonto } from '../lib/finanzas';
@@ -11,7 +11,7 @@ import { pagosProximos } from '../lib/pagos';
 // Caras del ánimo (Lucide en vez de emojis, según el sistema de diseño).
 export const MOOD_ICONS = { 1: Frown, 2: Annoyed, 3: Meh, 4: Smile, 5: Laugh };
 
-export const MiDia = ({ user, habitos, diario, transacciones, presupuestoItems, limites = [], cuentas = [], deudas = [], saldoActual, googleToken, genericAdd, genericUpdate, setActiveTab, onOpenCoach, onNuevoMovimiento }) => {
+export const MiDia = ({ user, habitos, diario, transacciones, presupuestoItems, limites = [], cuentas = [], deudas = [], saldoActual, googleToken, genericAdd, genericUpdate, setActiveTab, onOpenCoach, onNuevoMovimiento, onAbrirMetasPersonales, tareasPendientes = 0 }) => {
     const [eventos, setEventos] = useState([]);
     const [gtareas, setGtareas] = useState([]);
     const [moodTexto, setMoodTexto] = useState('');
@@ -125,8 +125,9 @@ export const MiDia = ({ user, habitos, diario, transacciones, presupuestoItems, 
     const acciones = [
         { label: 'Ingreso', Icon: ArrowUp, soft: 'var(--income-soft)', color: 'var(--income)', onClick: () => onNuevoMovimiento('ingreso') },
         { label: 'Gasto', Icon: ArrowDown, soft: 'var(--expense-soft)', color: 'var(--expense)', onClick: () => onNuevoMovimiento('gasto') },
-        { label: 'Deuda', Icon: CreditCard, soft: 'var(--warn-soft)', color: 'var(--warn)', onClick: () => setActiveTab('deudas') },
-        { label: 'Invertir', Icon: PieChart, soft: 'var(--primary-soft)', color: 'var(--primary)', onClick: () => setActiveTab('inversiones') },
+        // Deudas e Inversiones siguen en "Todo"; aquí van lo que más se usa a diario.
+        { label: 'Tareas', Icon: ListChecks, soft: 'var(--warn-soft)', color: 'var(--warn)', onClick: () => setActiveTab('tareas'), badge: tareasPendientes },
+        { label: 'Metas', Icon: Target, soft: 'var(--primary-soft)', color: 'var(--primary)', onClick: onAbrirMetasPersonales },
     ];
 
     const fila = { display: 'flex', alignItems: 'center', gap: 12, padding: '12px 0' };
@@ -206,9 +207,12 @@ export const MiDia = ({ user, habitos, diario, transacciones, presupuestoItems, 
 
             {/* Acciones rápidas */}
             <nav aria-label="Acciones rápidas" className="rise d4" style={{ marginTop: 14, display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 10 }}>
-                {acciones.map(({ label, Icon, soft, color, onClick }) => (
-                    <button key={label} type="button" onClick={onClick} className="card lift" style={{ borderRadius: 20, padding: '14px 4px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8, color: 'var(--text)', fontSize: 12, fontWeight: 800, cursor: 'pointer' }}>
-                        <span className="tile" style={{ width: 40, height: 40, background: soft, color }}><Icon size={20} strokeWidth={2} aria-hidden="true" /></span>
+                {acciones.map(({ label, Icon, soft, color, onClick, badge }) => (
+                    <button key={label} type="button" onClick={onClick} className="card lift" aria-label={badge ? `${label} (${badge} pendientes)` : label} style={{ borderRadius: 20, padding: '14px 4px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8, color: 'var(--text)', fontSize: 12, fontWeight: 800, cursor: 'pointer' }}>
+                        <span className="tile" style={{ width: 40, height: 40, background: soft, color, position: 'relative' }}>
+                            <Icon size={20} strokeWidth={2} aria-hidden="true" />
+                            {badge > 0 && <span className="num" style={{ position: 'absolute', top: -6, right: -8, minWidth: 18, height: 18, padding: '0 5px', borderRadius: 9, background: 'var(--expense)', color: '#fff', fontSize: 11, fontWeight: 800, letterSpacing: 0, display: 'grid', placeItems: 'center' }}>{badge}</span>}
+                        </span>
                         {label}
                     </button>
                 ))}

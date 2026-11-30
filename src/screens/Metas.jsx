@@ -1,12 +1,13 @@
-import { useState } from 'react';
-import { TrendingUp, Target, Plus, Trash2, Calendar, CheckCircle2, Edit2, AlertTriangle, Sparkles, Coins, X, StickyNote, MessageSquarePlus, Link2, Flame, CalendarClock, ChevronLeft, ChevronRight, Check, Zap } from 'lucide-react';
+import { useState, useRef } from 'react';
+import { TrendingUp, Target, Plus, Trash2, Calendar, CheckCircle2, Edit2, AlertTriangle, Sparkles, Coins, X, StickyNote, Link2, Flame, CalendarClock, ChevronLeft, ChevronRight, Check, Zap } from 'lucide-react';
 import { ScreenHeader, fmtCOP } from '../ui/f360.jsx';
 import { MontoInput, PlusToggle, Switch } from '../components/comunes';
 import { PLAZOS_METAS, aporteSugeridoMeta, capacidadAhorroMensual, dateKey, diasHasta, estadoMeta, periodosRestantesMeta, CATEGORIAS_INGRESOS, formatMoney } from '../lib/finanzas';
 import { describirRegla } from '../lib/reglas';
 import { aportesDe } from '../lib/inversiones';
+import { NotasPasoSheet, NotasMetaSheet } from './MetasNotas';
 
-export const MetaItem = ({ meta, metasFinancieras = [], inversiones = [], onVincularInversion, onAportarInversion, onAhorrar, onEditarPlan, onToggleCompletada, onDelete, onAddNote, onDeleteNote, onAddChecklistItem, onToggleChecklistItem, onDeleteChecklistItem, onLinkMetaFinanciera, onToggleDia, onToggleSeguimiento, delay = 0 }) => {
+export const MetaItem = ({ meta, metasFinancieras = [], inversiones = [], onVincularInversion, onAportarInversion, onAhorrar, onEditarPlan, onToggleCompletada, onDelete, onAddNote, onEditNote, onDeleteNote, onAddChecklistItem, onToggleChecklistItem, onUpdateChecklistItem, onDeleteChecklistItem, onLinkMetaFinanciera, onToggleDia, onToggleSeguimiento, delay = 0 }) => {
     const [aporte, setAporte] = useState('');
     const [aportando, setAportando] = useState(false);
     const [descontarSaldo, setDescontarSaldo] = useState(true);
@@ -14,7 +15,7 @@ export const MetaItem = ({ meta, metasFinancieras = [], inversiones = [], onVinc
     const [planFecha, setPlanFecha] = useState(meta.fechaObjetivo || '');
     const [planFrecuencia, setPlanFrecuencia] = useState(meta.frecuencia || 'quincenal');
     const [showNotes, setShowNotes] = useState(false);
-    const [newNote, setNewNote] = useState('');
+    const [pasoAbierto, setPasoAbierto] = useState(null); // índice del paso cuyas notas están abiertas
     const [newChecklistItem, setNewChecklistItem] = useState('');
     const [showLinkSelect, setShowLinkSelect] = useState(false);
     const [invElegida, setInvElegida] = useState(meta.inversionId || '');
@@ -76,13 +77,6 @@ export const MetaItem = ({ meta, metasFinancieras = [], inversiones = [], onVinc
         setNewChecklistItem('');
     };
 
-    const handleAddNote = (e) => {
-        e?.preventDefault();
-        if (!newNote.trim()) return;
-        onAddNote(meta, newNote);
-        setNewNote('');
-    };
-
     const eliminar = () => { if (window.confirm(`¿Eliminar la meta "${meta.nombre}"?`)) onDelete(meta.id); };
 
     const accionBtn = (activo) => ({ width: 40, height: 40, borderRadius: 12, border: 0, background: activo ? 'var(--primary-soft)' : 'transparent', color: activo ? 'var(--primary)' : 'var(--text-3)' });
@@ -94,32 +88,11 @@ export const MetaItem = ({ meta, metasFinancieras = [], inversiones = [], onVinc
         </button>
     );
 
-    // Panel de notas compartido (elemento JSX, NO un componente anidado:
-    // si fuera componente se re-montaría en cada tecla y el input perdería el foco).
-    const notesPanel = (
-        <div style={{ paddingTop: 14, borderTop: '1px solid var(--line)', display: 'flex', flexDirection: 'column', gap: 10 }}>
-            <span className="eyebrow">Notas y avances</span>
-            <form onSubmit={handleAddNote} style={{ display: 'flex', gap: 8 }}>
-                <input className="input" placeholder="Escribe una nota…" value={newNote} onChange={(e) => setNewNote(e.target.value)} aria-label="Nueva nota" style={{ height: 44, flex: 1, minWidth: 0 }} />
-                <button type="submit" className="icon-btn" aria-label="Agregar nota" style={{ background: 'var(--primary)', color: 'var(--on-primary)', borderColor: 'transparent' }}><MessageSquarePlus size={18} aria-hidden="true" /></button>
-            </form>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 200, overflowY: 'auto' }}>
-                {notas.length === 0 ? (
-                    <p style={{ margin: 0, fontSize: 13, color: 'var(--text-3)', textAlign: 'center', padding: 6 }}>Sin notas aún</p>
-                ) : notas.slice().reverse().map((nota, idx) => (
-                    <div key={idx} style={{ padding: '10px 12px', borderRadius: 14, background: 'var(--surface-2)', display: 'flex', gap: 8, alignItems: 'flex-start' }}>
-                        <div style={{ flex: 1, minWidth: 0 }}>
-                            <p style={{ margin: 0, fontSize: 14, lineHeight: 1.45 }}>{nota.texto}</p>
-                            <p style={{ margin: '4px 0 0', fontSize: 11, color: 'var(--text-3)' }}>{new Date(nota.fecha).toLocaleDateString('es-CO', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</p>
-                        </div>
-                        <button type="button" onClick={() => onDeleteNote(meta, notas.length - 1 - idx)} aria-label="Eliminar nota" style={{ width: 32, height: 32, display: 'grid', placeItems: 'center', background: 'none', border: 0, color: 'var(--text-3)', cursor: 'pointer' }}>
-                            <Trash2 size={14} aria-hidden="true" />
-                        </button>
-                    </div>
-                ))}
-            </div>
-        </div>
-    );
+    // Notas y avances de la meta en un editor grande (antes era un panel pequeño dentro de la tarjeta).
+    const notesPanel = showNotes ? (
+        <NotasMetaSheet meta={meta} onClose={() => setShowNotes(false)}
+            onAgregar={(texto) => onAddNote(meta, texto)} onEditar={(i, texto) => onEditNote(meta, i, texto)} onBorrar={(i) => onDeleteNote(meta, i)} />
+    ) : null;
 
     // ---------- Metas personales ----------
     if (meta.tipo === 'personal') {
@@ -184,7 +157,15 @@ export const MetaItem = ({ meta, metasFinancieras = [], inversiones = [], onVinc
                                     style={{ width: 28, height: 28, borderRadius: 9, flexShrink: 0, display: 'grid', placeItems: 'center', cursor: 'pointer', border: `1.5px solid ${item.completado ? 'transparent' : 'var(--line)'}`, background: item.completado ? 'var(--income)' : 'var(--surface-2)', color: 'var(--on-accent)', transition: 'all .35s var(--spring)' }}>
                                     {item.completado && <Check size={16} strokeWidth={2.6} aria-hidden="true" />}
                                 </button>
-                                <span style={{ flex: 1, fontSize: 14, color: item.completado ? 'var(--text-3)' : 'var(--text)', textDecoration: item.completado ? 'line-through' : 'none' }}>{item.texto}</span>
+                                {/* Tocar el paso abre sus notas en un editor grande (ej: qué llantas comprar). */}
+                                <button type="button" onClick={() => setPasoAbierto(idx)} aria-label={`Notas de ${item.texto}`}
+                                    style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2, padding: '6px 0', background: 'none', border: 0, textAlign: 'left', cursor: 'pointer', color: 'inherit', fontFamily: 'inherit' }}>
+                                    <span style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 14, color: item.completado ? 'var(--text-3)' : 'var(--text)', textDecoration: item.completado ? 'line-through' : 'none' }}>
+                                        {item.texto}
+                                        {item.nota && <StickyNote size={13} color="var(--primary)" aria-label="Tiene notas" style={{ flexShrink: 0 }} />}
+                                    </span>
+                                    {item.nota && <span style={{ fontSize: 12, color: 'var(--text-3)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '100%' }}>{item.nota.split('\n')[0]}</span>}
+                                </button>
                                 <button type="button" onClick={() => onDeleteChecklistItem(meta, idx)} aria-label={`Eliminar ${item.texto}`} style={{ width: 32, height: 32, display: 'grid', placeItems: 'center', background: 'none', border: 0, color: 'var(--text-3)', cursor: 'pointer' }}>
                                     <Trash2 size={14} aria-hidden="true" />
                                 </button>
@@ -192,6 +173,11 @@ export const MetaItem = ({ meta, metasFinancieras = [], inversiones = [], onVinc
                         ))}
                         {checklist.length === 0 && <p style={{ margin: 0, fontSize: 13, color: 'var(--text-3)' }}>Agrega pasos para llevar el control (ej: cada libro, cada hito).</p>}
                     </div>
+                    {checklist.length > 0 && <span style={{ fontSize: 12, color: 'var(--text-3)' }}>Toca un paso para anotar detalles.</span>}
+                    {pasoAbierto !== null && checklist[pasoAbierto] && (
+                        <NotasPasoSheet key={pasoAbierto} meta={meta} indice={pasoAbierto} onClose={() => setPasoAbierto(null)}
+                            onGuardar={(cambios) => onUpdateChecklistItem(meta, pasoAbierto, cambios)} onToggle={() => onToggleChecklistItem(meta, pasoAbierto)} />
+                    )}
                     <form onSubmit={handleAddChecklist} style={{ display: 'flex', gap: 8 }}>
                         <input className="input" placeholder="Nuevo avance…" value={newChecklistItem} onChange={(e) => setNewChecklistItem(e.target.value)} aria-label="Nuevo avance" style={{ height: 44, flex: 1, minWidth: 0 }} />
                         <button type="submit" className="icon-btn" aria-label="Agregar avance" style={{ background: 'var(--primary)', color: 'var(--on-primary)', borderColor: 'transparent' }}><Plus size={18} aria-hidden="true" /></button>
@@ -417,8 +403,10 @@ export const MetaItem = ({ meta, metasFinancieras = [], inversiones = [], onVinc
     );
 };
 
-export const GoalTracker = ({ metas, inversiones = [], onAportarInversion, transacciones = [], habitos = [], reglas = [], setActiveTab, genericAdd, genericUpdate, genericDelete }) => {
-    const [viewMode, setViewMode] = useState('financieras'); // 'financieras' | 'personales'
+export const GoalTracker = ({ metas, inversiones = [], onAportarInversion, transacciones = [], habitos = [], reglas = [], setActiveTab, genericAdd, genericUpdate, genericDelete, vistaInicial = 'financieras' }) => {
+    const [viewMode, setViewMode] = useState(vistaInicial); // 'financieras' | 'personales'
+    const metasRef = useRef(metas);
+    metasRef.current = metas;
     const [formOpen, setFormOpen] = useState(false);
 
     // Estados Financieras
@@ -475,9 +463,19 @@ export const GoalTracker = ({ metas, inversiones = [], onAportarInversion, trans
     };
 
     const toggleChecklistItem = async (meta, index) => {
-        const lista = (meta.checklist || []).slice();
+        const lista = ((metasRef.current.find(m => m.id === meta.id) || meta).checklist || []).slice();
         if (!lista[index]) return;
         lista[index] = { ...lista[index], completado: !lista[index].completado };
+        await genericUpdate('metas', meta.id, { checklist: lista });
+    };
+
+    // Nombre y notas de un paso. Parte de la versión más reciente de la meta: el editor guarda con
+    // una pausa y, si entre tanto se marcó el paso como hecho, no debe deshacerlo.
+    const updateChecklistItem = async (meta, index, cambios) => {
+        const actual = metasRef.current.find(m => m.id === meta.id) || meta;
+        const lista = (actual.checklist || []).slice();
+        if (!lista[index]) return;
+        lista[index] = { ...lista[index], ...cambios };
         await genericUpdate('metas', meta.id, { checklist: lista });
     };
 
@@ -566,6 +564,13 @@ export const GoalTracker = ({ metas, inversiones = [], onAportarInversion, trans
         };
         const notasActuales = meta.notas || [];
         await genericUpdate('metas', meta.id, { notas: [...notasActuales, nuevaNota] });
+    };
+
+    const editNote = async (meta, index, texto) => {
+        const notasActuales = (meta.notas || []).slice();
+        if (!notasActuales[index]) return;
+        notasActuales[index] = { ...notasActuales[index], texto, editada: new Date().toISOString() };
+        await genericUpdate('metas', meta.id, { notas: notasActuales });
     };
 
     const deleteNote = async (meta, index) => {
@@ -678,9 +683,11 @@ export const GoalTracker = ({ metas, inversiones = [], onAportarInversion, trans
                             onToggleCompletada={toggleCompletada}
                             onDelete={(id) => genericDelete('metas', id)}
                             onAddNote={addNote}
+                            onEditNote={editNote}
                             onDeleteNote={deleteNote}
                             onAddChecklistItem={addChecklistItem}
                             onToggleChecklistItem={toggleChecklistItem}
+                            onUpdateChecklistItem={updateChecklistItem}
                             onDeleteChecklistItem={deleteChecklistItem}
                             onLinkMetaFinanciera={linkMetaFinanciera}
                             onToggleDia={toggleDiaCumplido}

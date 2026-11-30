@@ -1,5 +1,6 @@
 // Componentes base del sistema de diseño F360 (ver design/HANDOFF.md).
 import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { Capacitor } from '@capacitor/core';
 import { Sun, Moon, ChevronLeft, Home, ArrowLeftRight, Plus, BarChart3, Target, Mic } from 'lucide-react';
 
@@ -151,14 +152,17 @@ export const BottomSheet = ({ open, onClose, label, children, style }) => {
         return () => { document.body.style.overflow = prev; window.removeEventListener('keydown', onKey); };
     }, [open, onClose]);
     if (!open) return null;
-    return (
+    // Portal al <body>: abierta desde una tarjeta animada (.rise), la hoja quedaría atrapada dentro de
+    // ella (un ancestro con animación de transform se vuelve el contenedor de los position: fixed).
+    return createPortal(
         <>
             <button type="button" className="scrim" aria-label="Cerrar" onClick={onClose} />
             <section className="sheet" role="dialog" aria-modal="true" aria-label={label} style={style}>
                 <div className="grabber" />
                 {children}
             </section>
-        </>
+        </>,
+        document.body,
     );
 };
 

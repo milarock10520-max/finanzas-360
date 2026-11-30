@@ -285,6 +285,17 @@ const PESTANAS = [
         crear: (f) => ({ coleccion: 'habitos', datos: { nombre: aTexto(f.Nombre, 'Nombre'), emoji: norm(f.Emoji) || '✅', color: 'indigo', historial: [], createdAt: ahora() } }),
     },
     {
+        // Cosas pequeñas que no se pueden olvidar (comprar pañales…); pendientes primero.
+        titulo: 'Tareas rápidas', coleccion: 'tareas', borrar: true,
+        filas: (d) => [...(d.tareas || [])].sort((a, b) => (!!a.hecha - !!b.hecha) || (b.creada || '').localeCompare(a.creada || '')),
+        columnas: [
+            col('Tarea', t => t.texto || '', v => ({ texto: aTexto(v, 'Tarea').slice(0, 200) })),
+            col('Hecha', t => !!t.hecha, v => { const h = aBool(v); return { hecha: h, hechaEn: h ? ahora() : null }; }),
+            col('Anotada', t => (t.creada || '').slice(0, 10)),
+        ],
+        crear: (f) => ({ coleccion: 'tareas', datos: { texto: aTexto(f.Tarea, 'Tarea').slice(0, 200), hecha: aBool(f.Hecha), creada: ahora(), hechaEn: aBool(f.Hecha) ? ahora() : null } }),
+    },
+    {
         titulo: 'Diario', coleccion: 'diario', borrar: true,
         filas: (d) => [...d.diario].sort((a, b) => (b.fecha || '').localeCompare(a.fecha || '')),
         columnas: [
@@ -439,6 +450,7 @@ const LEEME = [
     ['• Borrar: escribe TRUE en la columna Borrar de la fila.'],
     ['• Abonar a una deuda: escribe el monto en "Abonar ahora". Marcar un hábito: TRUE en "Hecho hoy".'],
     ['• Presupuesto por abonos (mercado, gasolina…): escribe cada compra en "Abonar ahora" del ítem; se registra como gasto y "Abonado este mes" muestra lo que llevas.'],
+    ['• Tareas rápidas (cosas pequeñas por hacer: comprar pañales…): agrega una fila con la tarea; marca TRUE en "Hecha" cuando esté lista.'],
     ['• Activos (carro, computador, casa propia…): son patrimonio, no tocan el saldo. Actualiza su "Valor actual" cuando cambie.'],
     ['• La columna Estado y la pestaña Historial dicen si cada cambio se aplicó o por qué no.'],
     [''],
@@ -451,7 +463,7 @@ const LEEME = [
     ['Nunca se exportan: contraseñas de la bóveda, credenciales de proyectos ni el chat del coach.'],
 ];
 
-const LEEME_V = 3; // subir al cambiar LEEME: la pestaña se reescribe en la próxima sincronización
+const LEEME_V = 4; // subir al cambiar LEEME: la pestaña se reescribe en la próxima sincronización
 const HISTORIAL_ENC =['Fecha y hora', 'Pestaña', 'Acción', 'Registro', 'Detalle', 'Resultado'];
 const FIJAS = ['Léeme', 'Resumen'];
 const todasLasPestanas = () => [...FIJAS, ...PESTANAS.map(p => p.titulo), 'Historial'];
