@@ -1,8 +1,9 @@
 // Tareas rápidas: cosas pequeñas que no se pueden olvidar (comprar pañales, algo de la casa…).
 // Viven en la app (colección `tareas`), sin depender de Google: nunca se desconectan.
 import { useState } from 'react';
-import { Plus, Check, Trash2, ChevronDown } from 'lucide-react';
+import { Plus, Check, Trash2, ChevronDown, Bell } from 'lucide-react';
 import { ScreenHeader } from '../ui/f360.jsx';
+import { Switch } from '../components/comunes';
 
 const hace = (iso) => {
     if (!iso) return '';
@@ -17,7 +18,8 @@ const Casilla = ({ hecha, onClick, label }) => (
     </button>
 );
 
-export const TareasRapidas = ({ tareas = [], genericAdd, genericUpdate, genericDelete, onBack }) => {
+// aviso: el recordatorio del sistema "sistema-tareas" (una notificación al día con lo pendiente).
+export const TareasRapidas = ({ tareas = [], aviso = null, genericAdd, genericUpdate, genericDelete, onBack }) => {
     const [texto, setTexto] = useState('');
     const [verHechas, setVerHechas] = useState(false);
     const [editando, setEditando] = useState(null);
@@ -96,6 +98,22 @@ export const TareasRapidas = ({ tareas = [], genericAdd, genericUpdate, genericD
                         <button type="button" className="btn btn-ghost btn-sm" onClick={borrarHechas} style={{ color: 'var(--text-3)' }}>Borrar hechas</button>
                     </div>
                     {verHechas && <ul style={{ listStyle: 'none', margin: 0, padding: 0 }}>{hechas.map(filaTarea)}</ul>}
+                </section>
+            )}
+
+            {aviso && (
+                <section className="card rise d4" style={{ marginTop: 14, padding: '12px 16px', display: 'flex', alignItems: 'center', gap: 12, opacity: aviso.activo === false ? .6 : 1 }}>
+                    <span className="tile" style={{ background: 'var(--primary-soft)', color: 'var(--primary)' }}><Bell size={18} aria-hidden="true" /></span>
+                    <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 4 }}>
+                        <span style={{ fontSize: 14, fontWeight: 800 }}>Aviso diario</span>
+                        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 13, color: 'var(--text-2)', flexWrap: 'wrap' }}>
+                            Si hay pendientes, te aviso a las
+                            <input type="time" className="input" value={aviso.hora || '07:00'} onChange={e => e.target.value && genericUpdate('recordatorios', aviso.id, { hora: e.target.value })}
+                                aria-label="Hora del aviso de tareas" style={{ width: 'auto', minWidth: 120, height: 34, padding: '0 8px', fontSize: 14 }} />
+                        </label>
+                    </div>
+                    <button type="button" onClick={() => genericUpdate('recordatorios', aviso.id, { activo: aviso.activo === false })} aria-pressed={aviso.activo !== false}
+                        aria-label={aviso.activo === false ? 'Activar el aviso diario' : 'Pausar el aviso diario'} style={{ background: 'none', border: 0, padding: 4, cursor: 'pointer' }}><Switch on={aviso.activo !== false} /></button>
                 </section>
             )}
         </div>

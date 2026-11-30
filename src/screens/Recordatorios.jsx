@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Trash2, Sun, BookOpen, Bell, BellOff, Sparkles } from 'lucide-react';
+import { Trash2, Sun, BookOpen, Bell, BellOff, Sparkles, ListChecks } from 'lucide-react';
 import { ScreenHeader } from '../ui/f360.jsx';
 import { PlusToggle, Switch } from '../components/comunes';
 
@@ -7,7 +7,7 @@ import { PlusToggle, Switch } from '../components/comunes';
 // === RECORDATORIOS / ASISTENTE PROACTIVO ===
 // =============================================
 // Lo que la app (o la IA, por voz o chat) te recuerda como notificación: el resumen de
-// la mañana, la lectura del día, hábitos, agua, pausas activas… Todo lo programa un solo
+// la mañana, la lectura del día, las tareas rápidas, hábitos, agua, pausas activas… Todo lo programa un solo
 // programador en el teléfono (src/native/programador.js).
 
 const DIAS = [{ v: 1, l: 'L' }, { v: 2, l: 'M' }, { v: 3, l: 'X' }, { v: 4, l: 'J' }, { v: 5, l: 'V' }, { v: 6, l: 'S' }, { v: 0, l: 'D' }];
@@ -48,7 +48,13 @@ export const RecordatoriosView = ({ recordatorios = [], habitos = [], notifPermi
     const [dias, setDias] = useState([]);
     const [habitoId, setHabitoId] = useState('');
 
-    const sistema = recordatorios.filter(r => r.sistema);
+    const ORDEN_SISTEMA = { resumen: 0, tareas: 1, lectura: 2 };
+    const sistema = recordatorios.filter(r => r.sistema).sort((a, b) => (ORDEN_SISTEMA[a.sistema] ?? 9) - (ORDEN_SISTEMA[b.sistema] ?? 9));
+    const ESTILO_SISTEMA = {
+        resumen: { Icono: Sun, fondo: 'var(--warn-soft)', color: 'var(--warn)', texto: 'Tu día, pagos y un consejo, escrito por la IA' },
+        tareas: { Icono: ListChecks, fondo: 'var(--primary-soft)', color: 'var(--primary)', texto: 'Una vez al día, si tienes tareas rápidas por hacer. Tócala para abrir la lista' },
+        lectura: { Icono: BookOpen, fondo: 'var(--violet-soft)', color: 'var(--violet)', texto: 'Una idea para pensar antes de dormir' },
+    };
     const propios = recordatorios.filter(r => !r.sistema).sort((a, b) => (a.hora || a.desde || '').localeCompare(b.hora || b.desde || ''));
 
     const limpiar = () => { setTitulo(''); setEmoji('🔔'); setTipo('hora'); setHora('08:00'); setDesde('08:00'); setHasta('18:00'); setCadaMin(60); setFecha(''); setDias([]); setHabitoId(''); };
@@ -99,14 +105,14 @@ export const RecordatoriosView = ({ recordatorios = [], habitos = [], notifPermi
 
             <section className="card rise d3" style={{ marginTop: 14, padding: '2px 16px' }}>
                 {sistema.map((r, i) => {
-                    const Icono = r.sistema === 'resumen' ? Sun : BookOpen;
+                    const { Icono, fondo, color, texto } = ESTILO_SISTEMA[r.sistema] || ESTILO_SISTEMA.lectura;
                     const activo = r.activo !== false;
                     return (
                         <div key={r.id} style={{ ...fila, alignItems: 'flex-start', borderTop: i ? '1px solid var(--line)' : 0, opacity: activo ? 1 : .6 }}>
-                            <span className="tile" style={{ background: r.sistema === 'resumen' ? 'var(--warn-soft)' : 'var(--violet-soft)', color: r.sistema === 'resumen' ? 'var(--warn)' : 'var(--violet)' }}><Icono size={19} aria-hidden="true" /></span>
+                            <span className="tile" style={{ background: fondo, color }}><Icono size={19} aria-hidden="true" /></span>
                             <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 4 }}>
                                 <span style={{ fontSize: 15, fontWeight: 800 }}>{r.titulo}</span>
-                                <span style={{ fontSize: 12, color: 'var(--text-3)', lineHeight: 1.4 }}>{r.sistema === 'resumen' ? 'Tu día, pagos y un consejo, escrito por la IA' : 'Una idea para pensar antes de dormir'}</span>
+                                <span style={{ fontSize: 12, color: 'var(--text-3)', lineHeight: 1.4 }}>{texto}</span>
                                 <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 13, fontWeight: 700, color: 'var(--text-2)' }}>
                                     A las
                                     <input type="time" className="input" value={r.hora || ''} onChange={e => e.target.value && genericUpdate('recordatorios', r.id, { hora: e.target.value })} aria-label={`Hora de ${r.titulo}`} style={{ width: 'auto', minWidth: 132, height: 36, padding: '0 8px', fontSize: 14 }} />
