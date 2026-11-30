@@ -1,4 +1,4 @@
-import { useState, useRef } from 'react';
+import React, { useState, useRef } from 'react';
 import { TrendingUp, Target, Plus, Trash2, Calendar, CheckCircle2, Edit2, AlertTriangle, Sparkles, Coins, X, StickyNote, Link2, Flame, CalendarClock, ChevronLeft, ChevronRight, Check, Zap } from 'lucide-react';
 import { ScreenHeader, fmtCOP } from '../ui/f360.jsx';
 import { MontoInput, PlusToggle, Switch } from '../components/comunes';
@@ -587,6 +587,23 @@ export const GoalTracker = ({ metas, inversiones = [], onAportarInversion, trans
     });
 
     const isPersonal = viewMode === 'personales';
+
+    // Personales: primero las que están más cerca de lograrse; las logradas, al final.
+    // Avance = pasos hechos; si no tiene pasos, el ahorro vinculado.
+    const avancePersonal = (m) => {
+        const lista = m.checklist || [];
+        if (lista.length > 0) return lista.filter(c => c.completado).length / lista.length;
+        const mf = m.metaFinancieraId ? metasFinancieras.find(f => f.id === m.metaFinancieraId) : null;
+        if (mf) return Math.min((Number(mf.ahorroActual) || 0) / (Number(mf.montoObjetivo) || 1), 1);
+        return 0;
+    };
+    const metasOrdenadas = isPersonal
+        ? [...metasFiltradas.filter(m => !m.completada).sort((a, b) => avancePersonal(b) - avancePersonal(a)),
+           ...metasFiltradas.filter(m => m.completada)]
+        : metasFiltradas;
+    const logradas = isPersonal ? metasFiltradas.filter(m => m.completada).length : 0;
+    const primeraLograda = metasOrdenadas.length - logradas;
+
     const hoyKeyGT = dateKey();
     const habHechos = habitos.filter(h => (h.historial || []).includes(hoyKeyGT)).length;
 
@@ -669,9 +686,16 @@ export const GoalTracker = ({ metas, inversiones = [], onAportarInversion, trans
                         <button type="button" className="btn btn-primary" onClick={() => setFormOpen(true)} style={{ width: '100%' }}>{isPersonal ? 'Crear meta personal' : 'Crear plan de ahorro'}</button>
                     </section>
                 ) : (
-                    metasFiltradas.map((meta, i) => (
+                    metasOrdenadas.map((meta, i) => (
+                        <React.Fragment key={meta.id}>
+                        {logradas > 0 && i === primeraLograda && (
+                            <div style={{ gridColumn: '1 / -1', display: 'flex', alignItems: 'center', gap: 10, marginTop: i > 0 ? 10 : 0, color: 'var(--text-3)', fontSize: 13, fontWeight: 800 }}>
+                                <CheckCircle2 size={15} aria-hidden="true" style={{ color: 'var(--income)' }} />
+                                Logradas ({logradas})
+                                <span style={{ flex: 1, height: 1, background: 'var(--line)' }} />
+                            </div>
+                        )}
                         <MetaItem
-                            key={meta.id}
                             meta={meta}
                             delay={0.19 + i * 0.07}
                             metasFinancieras={metasFinancieras}
@@ -693,6 +717,7 @@ export const GoalTracker = ({ metas, inversiones = [], onAportarInversion, trans
                             onToggleDia={toggleDiaCumplido}
                             onToggleSeguimiento={toggleSeguimientoDiario}
                         />
+                        </React.Fragment>
                     ))
                 )}
             </div>
