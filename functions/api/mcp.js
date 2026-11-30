@@ -13,7 +13,7 @@
 import { leerColeccion } from '../lib/firestore.js';
 import { uidDeToken, SCOPE } from './mcp-oauth.js';
 import { esPosicionInversion, aportesDe, depositado } from '../../src/lib/inversiones.js';
-import { esGastoConsumo, aporteSugeridoMeta, estadoMeta, calcStreak } from '../../src/lib/finanzas.js';
+import { esGastoConsumo, aporteSugeridoMeta, estadoMeta, calcStreak, abonadoDelMes } from '../../src/lib/finanzas.js';
 import { saldoDeuda } from '../../src/lib/deudas.js';
 
 const VERSIONES = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
@@ -125,10 +125,16 @@ const HERRAMIENTAS = [
             const mes = esMes(args.mes) ? args.mes : hoyKey().slice(0, 7);
             const porCat = transacciones.filter(t => esGastoConsumo(t) && (t.fecha || '').startsWith(mes))
                 .reduce((acc, t) => { acc[t.categoria] = (acc[t.categoria] || 0) + n(t.monto); return acc; }, {});
-            const items = presupuesto.map(p => ({
-                concepto: p.concepto, monto: redondo(p.monto), categoria: p.categoria || null, recurrente: p.recurrente !== false,
-                dia_pago: p.diaPago || null, pagado_este_mes: (p.lastPaid || '').startsWith(mes),
-            }));
+            const items = presupuesto.map(p => {
+                // Por abonos (mercado, gasolina…): lo abonado en el mes son los gastos enlazados al ítem.
+                const abonado = p.porAbonos ? abonadoDelMes(p, transacciones, mes) : null;
+                return {
+                    concepto: p.concepto, monto: redondo(p.monto), categoria: p.categoria || null, recurrente: p.recurrente !== false,
+                    dia_pago: p.diaPago || null,
+                    pagado_este_mes: (p.lastPaid || '').startsWith(mes) || (abonado !== null && abonado >= n(p.monto)),
+                    ...(p.porAbonos ? { por_abonos: true, abonado_este_mes: redondo(abonado), restante: redondo(n(p.monto) - abonado) } : {}),
+                };
+            });
             return {
                 mes, total_planeado: redondo(items.reduce((a, i) => a + i.monto, 0)),
                 total_pendiente: redondo(items.filter(i => !i.pagado_este_mes).reduce((a, i) => a + i.monto, 0)),

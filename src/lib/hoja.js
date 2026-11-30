@@ -22,7 +22,7 @@
 //   guardar(estado, pestañasCambiadas)
 //   tomarTurno() -> bool   /   soltarTurno()
 
-import { dateKey, calcStreak, esGastoConsumo } from './finanzas';
+import { dateKey, calcStreak, esGastoConsumo, abonadoDelMes } from './finanzas';
 import { esPosicionInversion, aportesDe, depositado } from './inversiones';
 import { saldoDeuda } from './deudas';
 
@@ -85,7 +85,7 @@ const col = (h, v, e) => ({ h, v, e });
 
 const PROTEGIDO_INGRESO = 'Los ingresos solo se editan en la app';
 const TIPOS_ACTIVO = ['Vehículo', 'Tecnología', 'Inmueble', 'Hogar y muebles', 'Joyas y arte', 'Otro'];
-const origenMov = (t) => t.reglaId ? 'Regla de ahorro' : t.esAhorro ? 'Aporte a meta' : t.inversionId ? 'Aporte a inversión (USD)' : t.categoria === 'Pago de Deudas' ? 'Abono a deuda' : '';
+const origenMov = (t) => t.reglaId ? 'Regla de ahorro' : t.esAhorro ? 'Aporte a meta' : t.inversionId ? 'Aporte a inversión (USD)' : t.categoria === 'Pago de Deudas' ? 'Abono a deuda' : t.presupuestoId ? 'Abono de presupuesto' : '';
 
 const PESTANAS = [
     {
@@ -129,11 +129,21 @@ const PESTANAS = [
             col('Categoría', p => p.categoria || '', v => ({ categoria: norm(v) })),
             col('Recurrente', p => p.recurrente !== false, v => ({ recurrente: aBool(v) })),
             col('Día de pago', p => p.diaPago || '', v => ({ diaPago: aDiaMes(v) })),
-            col('Pagado este mes', (p, c) => (p.lastPaid || '').startsWith(c.mes)),
+            // Por abonos (mercado, gasolina…): cada compra es un gasto enlazado al ítem.
+            col('Por abonos', p => !!p.porAbonos, v => ({ porAbonos: aBool(v) })),
+            col('Abonado este mes', (p, c) => (p.porAbonos ? Math.round(abonadoDelMes(p, c.transacciones, c.mes)) : '')),
+            col('Pagado este mes', (p, c) => (p.lastPaid || '').startsWith(c.mes) || (!!p.porAbonos && abonadoDelMes(p, c.transacciones, c.mes) >= (Number(p.monto) || 0))),
+            // Acción: un monto aquí registra un abono (gasto de la categoría del ítem, enlazado a él).
+            col('Abonar ahora', () => '', (v, p) => {
+                if (vacio(v)) return {};
+                if (!p.porAbonos) throw new Error('Este ítem no es por abonos: marca TRUE en "Por abonos" primero');
+                const monto = aMonto(v, 'Abono'); if (!(monto > 0)) throw new Error('El abono debe ser mayor que 0');
+                return (ops) => ops.genericAdd('transacciones', { tipo: 'gasto', monto, categoria: p.categoria || 'Otros', concepto: p.concepto, presupuestoId: p.id, fecha: dateKey(), origen: 'hoja', createdAt: ahora() });
+            }),
         ],
         crear: (f) => ({ coleccion: 'presupuesto', datos: {
             concepto: aTexto(f.Concepto, 'Concepto'), monto: aMonto(f.Monto), categoria: norm(f['Categoría']) || 'Otros',
-            recurrente: vacio(f.Recurrente) ? true : aBool(f.Recurrente), diaPago: aDiaMes(f['Día de pago']), lastPaid: '',
+            recurrente: vacio(f.Recurrente) ? true : aBool(f.Recurrente), porAbonos: aBool(f['Por abonos']), diaPago: aDiaMes(f['Día de pago']), lastPaid: '',
         } }),
     },
     {
@@ -275,6 +285,17 @@ const PESTANAS = [
         crear: (f) => ({ coleccion: 'habitos', datos: { nombre: aTexto(f.Nombre, 'Nombre'), emoji: norm(f.Emoji) || '✅', color: 'indigo', historial: [], createdAt: ahora() } }),
     },
     {
+        // Cosas pequeñas que no se pueden olvidar (comprar pañales…); pendientes primero.
+        titulo: 'Tareas rápidas', coleccion: 'tareas', borrar: true,
+        filas: (d) => [...(d.tareas || [])].sort((a, b) => (!!a.hecha - !!b.hecha) || (b.creada || '').localeCompare(a.creada || '')),
+        columnas: [
+            col('Tarea', t => t.texto || '', v => ({ texto: aTexto(v, 'Tarea').slice(0, 200) })),
+            col('Hecha', t => !!t.hecha, v => { const h = aBool(v); return { hecha: h, hechaEn: h ? ahora() : null }; }),
+            col('Anotada', t => (t.creada || '').slice(0, 10)),
+        ],
+        crear: (f) => ({ coleccion: 'tareas', datos: { texto: aTexto(f.Tarea, 'Tarea').slice(0, 200), hecha: aBool(f.Hecha), creada: ahora(), hechaEn: aBool(f.Hecha) ? ahora() : null } }),
+    },
+    {
         titulo: 'Diario', coleccion: 'diario', borrar: true,
         filas: (d) => [...d.diario].sort((a, b) => (b.fecha || '').localeCompare(a.fecha || '')),
         columnas: [
@@ -374,7 +395,7 @@ function contexto(d) {
     d.transacciones.filter(t => esGastoConsumo(t) && (t.fecha || '').startsWith(mes)).forEach(t => { gastoMesPorCat[t.categoria] = (gastoMesPorCat[t.categoria] || 0) + (Number(t.monto) || 0); });
     const porNombre = (lista, v) => lista.find(x => sinTilde(norm(x.nombre)) === sinTilde(norm(v)));
     return {
-        hoy, mes, nombreCuenta, nombreProyecto, gastoMesPorCat, items: d.proyectoItems,
+        hoy, mes, nombreCuenta, nombreProyecto, gastoMesPorCat, items: d.proyectoItems, transacciones: d.transacciones,
         cuentaPorNombre: (v) => porNombre(d.cuentas, v),
         proyectoPorNombre: (v) => porNombre(d.proyectos, v),
         saldoCuenta: (c) => Math.round((Number(c.saldoInicial) || 0) + d.transacciones.reduce((a, t) => {
@@ -428,6 +449,8 @@ const LEEME = [
     ['• Crear: agrega una fila nueva al final de la pestaña dejando la columna ID vacía.'],
     ['• Borrar: escribe TRUE en la columna Borrar de la fila.'],
     ['• Abonar a una deuda: escribe el monto en "Abonar ahora". Marcar un hábito: TRUE en "Hecho hoy".'],
+    ['• Presupuesto por abonos (mercado, gasolina…): escribe cada compra en "Abonar ahora" del ítem; se registra como gasto y "Abonado este mes" muestra lo que llevas.'],
+    ['• Tareas rápidas (cosas pequeñas por hacer: comprar pañales…): agrega una fila con la tarea; marca TRUE en "Hecha" cuando esté lista.'],
     ['• Activos (carro, computador, casa propia…): son patrimonio, no tocan el saldo. Actualiza su "Valor actual" cuando cambie.'],
     ['• La columna Estado y la pestaña Historial dicen si cada cambio se aplicó o por qué no.'],
     [''],
@@ -440,7 +463,7 @@ const LEEME = [
     ['Nunca se exportan: contraseñas de la bóveda, credenciales de proyectos ni el chat del coach.'],
 ];
 
-const LEEME_V = 2; // subir al cambiar LEEME: la pestaña se reescribe en la próxima sincronización
+const LEEME_V = 4; // subir al cambiar LEEME: la pestaña se reescribe en la próxima sincronización
 const HISTORIAL_ENC =['Fecha y hora', 'Pestaña', 'Acción', 'Registro', 'Detalle', 'Resultado'];
 const FIJAS = ['Léeme', 'Resumen'];
 const todasLasPestanas = () => [...FIJAS, ...PESTANAS.map(p => p.titulo), 'Historial'];

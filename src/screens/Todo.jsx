@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { CreditCard, Calendar, PieChart, Lock, Copy, Search, Clock, ListChecks, Flame, LogOut, FolderKanban, Wallet, TrendingUp, Bell, FileSpreadsheet, RefreshCw, ExternalLink } from 'lucide-react';
+import { CreditCard, Calendar, PieChart, Lock, Copy, Search, Clock, ListChecks, Flame, LogOut, FolderKanban, Wallet, TrendingUp, Bell, FileSpreadsheet, RefreshCw, ExternalLink, CheckSquare } from 'lucide-react';
 import { ScreenHeader, fmtCOP } from '../ui/f360.jsx';
 import { Capacitor } from '@capacitor/core';
 import { dateKey } from '../lib/finanzas';
@@ -50,7 +50,7 @@ const TarjetaHoja = ({ hoja, permiso, puede, info = {}, onActivar, onSincronizar
     );
 };
 
-export const ModulosView = ({ onOpen, onBack, onLogout, user, totalInvertido, totalDeudaPendiente, googleToken, rutina, proyectos, habitos, vault, cuentas = [], recordatorios = [], transacciones = [], patrimonioNeto = null, hoja = null, hojaPermiso = false, hojaPuede = false, hojaInfo, onActivarHoja, onSincronizarHoja, onQuitarHoja }) => {
+export const ModulosView = ({ onOpen, onBack, onLogout, user, totalInvertido, totalDeudaPendiente, googleToken, rutina, proyectos, habitos, vault, cuentas = [], recordatorios = [], transacciones = [], patrimonioNeto = null, tareas = [], hoja = null, hojaPermiso = false, hojaPuede = false, hojaInfo, onActivarHoja, onSincronizarHoja, onQuitarHoja }) => {
     const resumenCuentas = cuentas.length ? estadoCuentas(cuentas, transacciones) : null;
     const [q, setQ] = useState('');
     const hoy = dateKey();
@@ -71,6 +71,7 @@ export const ModulosView = ({ onOpen, onBack, onLogout, user, totalInvertido, to
         { id: 'proyectos', title: 'Proyectos', sub: `${activos} ${activos === 1 ? 'activo' : 'activos'}`, Icon: FolderKanban, color: 'var(--text)', soft: 'var(--surface-2)' },
         { id: 'passwords', title: 'Bóveda', sub: vault?.isUnlocked ? 'Desbloqueada' : 'Bloqueada', Icon: Lock, color: 'var(--text)', soft: 'var(--surface-2)' },
         { id: 'presupuesto', title: 'Presupuesto', sub: 'Lista fija y topes', Icon: ListChecks, color: 'var(--warn)', soft: 'var(--warn-soft)' },
+        { id: 'tareas', title: 'Tareas rápidas', sub: (() => { const n = tareas.filter(t => !t.hecha).length; return n ? `${n} por hacer` : 'Nada pendiente'; })(), Icon: CheckSquare, color: 'var(--warn)', soft: 'var(--warn-soft)' },
         { id: 'habitos', title: 'Hábitos', sub: `${hechos} de ${habitos.length} hoy`, Icon: Flame, color: 'var(--income)', soft: 'var(--income-soft)' },
     ];
     const filtro = q.trim().toLowerCase();

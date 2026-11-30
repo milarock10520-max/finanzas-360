@@ -14,6 +14,8 @@ export function pagosProximos({ presupuestoItems = [], deudas = [], cuentas = []
     const lista = [];
 
     presupuestoItems.forEach(i => {
+        // Los ítems por abonos (mercado, gasolina…) se pagan poco a poco: no son un pago con fecha.
+        if (i.porAbonos) return;
         const prox = proximaFechaPago(i.diaPago);
         if (!prox || i.lastPaid === ciclo) return;
         lista.push({ id: `p-${i.id}`, tipo: 'presupuesto', concepto: i.concepto, monto: Number(i.monto) || 0, dias: prox.dias, fecha: prox.fecha, vencido: false });

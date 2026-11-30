@@ -134,6 +134,12 @@ export const dateKey = (d = new Date()) => {
     return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`;
 };
 
+// Presupuesto por abonos (mercado, gasolina…): el ítem no se paga de una vez; cada compra es un
+// gasto enlazado al ítem (presupuestoId) y lo abonado en el mes es la suma de esos gastos.
+export const abonosDelMes = (item, transacciones = [], mes = dateKey().slice(0, 7)) =>
+    transacciones.filter(t => t.presupuestoId === item.id && t.tipo === 'gasto' && (t.fecha || '').startsWith(mes));
+export const abonadoDelMes = (item, transacciones, mes) => abonosDelMes(item, transacciones, mes).reduce((a, t) => a + (Number(t.monto) || 0), 0);
+
 // Racha de días consecutivos cumplidos (incluye hoy o, si hoy aún no, desde ayer).
 export const calcStreak = (historial) => {
     const set = new Set(historial || []);
