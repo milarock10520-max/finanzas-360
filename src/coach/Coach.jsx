@@ -473,6 +473,7 @@ export const AICoach = ({ transacciones, deudas, metas, presupuestoItems, limite
             const estado = r.activo === false ? ' [PAUSADO]' : '';
             if (r.sistema === 'resumen') return `- [id ${r.id}] Resumen de la mañana a las ${r.hora || '06:30'}${estado}`;
             if (r.sistema === 'lectura') return `- [id ${r.id}] Lectura del día a las ${r.hora || '21:00'}${estado}`;
+            if (r.sistema === 'tareas') return `- [id ${r.id}] Aviso de tareas rápidas pendientes a las ${r.hora || '07:00'}${estado}`;
             const cuando = r.tipo === 'intervalo' ? `cada ${r.cadaMin} min de ${r.desde} a ${r.hasta}` : r.tipo === 'unico' ? `el ${r.fecha} a las ${r.hora}` : `a las ${r.hora}`;
             return `- [id ${r.id}] ${r.emoji || ''} ${r.titulo}: ${cuando}${diasTxt(r.dias)}${estado}`;
         }).join('\n');

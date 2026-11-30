@@ -240,6 +240,7 @@ export default function App() {
         const sistema = [
             { id: 'sistema-resumen', sistema: 'resumen', titulo: 'Resumen de la mañana', emoji: '☀️', hora: '06:30' },
             { id: 'sistema-lectura', sistema: 'lectura', titulo: 'Lectura del día', emoji: '📖', hora: '21:00' },
+            { id: 'sistema-tareas', sistema: 'tareas', titulo: 'Tareas rápidas', emoji: '✅', hora: '07:00' },
         ];
         sistema.filter(x => !recordatorios.some(r => r.id === x.id)).forEach(({ id, ...datos }) => {
             setDoc(doc(db, base, id), { ...datos, activo: true, createdAt: new Date().toISOString() }, { merge: true })
@@ -265,18 +266,33 @@ export default function App() {
         const cada6h = window.desktop?.isElectron ? setInterval(pedir, 6 * 60 * 60 * 1000) : null;
         return () => { window.removeEventListener('f360-reprogramar', pedir); quitar?.remove(); offResync?.(); clearInterval(cada6h); };
     }, []);
+
+    // Tocar una notificación que trae "abrir" (hoy: el aviso de tareas rápidas) lleva a esa pantalla.
+    useEffect(() => {
+        const PANTALLAS = new Set(['tareas']);
+        const abrir = (destino) => { if (PANTALLAS.has(destino)) setActiveTab(destino); };
+        const enEscritorio = (e) => abrir(e.detail);
+        window.addEventListener('f360-abrir', enEscritorio);
+        let quitar = null;
+        if (Capacitor.isNativePlatform()) {
+            import('@capacitor/local-notifications')
+                .then(({ LocalNotifications }) => LocalNotifications.addListener('localNotificationActionPerformed', (a) => abrir(a?.notification?.extra?.abrir)))
+                .then(h => { quitar = h; }).catch(() => {});
+        }
+        return () => { window.removeEventListener('f360-abrir', enEscritorio); quitar?.remove(); };
+    }, []);
     useEffect(() => {
         if (!user || !recordatoriosListos) return;
         const t = setTimeout(() => {
             programarTodo({
-                recordatorios, habitos, rutina, rutinaOn: recordatoriosOn,
+                recordatorios, habitos, rutina, rutinaOn: recordatoriosOn, tareas,
                 pagos: recordatoriosPagos({ deudas, cuentas, transacciones }),
             }, googleToken)
                 .then((n) => { if (n) console.log(`[notificaciones] ${n} programadas`); })
                 .catch((e) => console.warn('No se pudieron programar las notificaciones:', e));
         }, 2000); // agrupa cambios seguidos y espera a que lleguen las colecciones
         return () => clearTimeout(t);
-    }, [user, recordatoriosListos, recordatorios, habitos, rutina, recordatoriosOn, deudas, cuentas, transacciones, googleToken, reprogramar]);
+    }, [user, recordatoriosListos, recordatorios, habitos, rutina, recordatoriosOn, tareas, deudas, cuentas, transacciones, googleToken, reprogramar]);
 
     // Notificaciones (avisos de topes de gasto). En iOS usan notificaciones locales.
     const [notifPermiso, setNotifPermiso] = useState('default');
@@ -1107,7 +1123,7 @@ export default function App() {
                                 {activeTab === 'cuentas' && <CuentasView cuentas={cuentas} transacciones={transacciones} genericAdd={genericAdd} genericUpdate={genericUpdate} genericDelete={genericDelete} onBack={volverTodo} />}
                                 {activeTab === 'deudas' && <DebtManager deudas={deudas} genericAdd={genericAdd} genericUpdate={genericUpdate} genericDelete={genericDelete} onBack={volverTodo} />}
                                 {activeTab === 'passwords' && <PasswordVault passwords={passwords} vault={vault} genericAdd={genericAdd} genericUpdate={genericUpdate} genericDelete={genericDelete} user={user} db={db} onBack={volverTodo} />}
-                                {activeTab === 'tareas' && <TareasRapidas tareas={tareas} genericAdd={genericAdd} genericUpdate={genericUpdate} genericDelete={genericDelete} onBack={volverTodo} />}
+                                {activeTab === 'tareas' && <TareasRapidas tareas={tareas} aviso={recordatorios.find(r => r.id === 'sistema-tareas') || null} genericAdd={genericAdd} genericUpdate={genericUpdate} genericDelete={genericDelete} onBack={volverTodo} />}
                                 {activeTab === 'agenda' && <ProductivityHub genericAdd={genericAdd} genericUpdate={genericUpdate} genericDelete={genericDelete} googleToken={googleToken} setGoogleToken={setGoogleToken} onBack={volverTodo} />}
                             </div>
                         </>

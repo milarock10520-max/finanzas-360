@@ -2,7 +2,7 @@
 //
 // iOS solo guarda 64 notificaciones pendientes por app. En vez de repartir cupos fijos
 // (agenda, rutina, pagos…), aquí se calculan TODAS las ocurrencias de los próximos días
-// (resumen de la mañana, lectura del día, recordatorios, hábitos, rutina y pagos), se
+// (resumen de la mañana, lectura del día, tareas rápidas, recordatorios, hábitos, rutina y pagos), se
 // ordenan por hora y se programan las más próximas. Se reprograma cada vez que abres la
 // app o cambian los datos, así el cupo siempre cubre lo que viene.
 //
@@ -42,12 +42,25 @@ const LECTURAS_BASE = [
 ];
 
 // Todas las notificaciones de los próximos días: [{ at: Date, title, body, clave }]
-export function calcularOcurrencias({ recordatorios = [], habitos = [], rutina = [], rutinaOn = true, pagos = [], eventosPorDia = {}, tareasPorDia = {}, ahora = new Date() }) {
+// Aviso de tareas rápidas: cuántas hay por hacer y las primeras.
+export function avisoTareas(tareas = []) {
+    const pendientes = tareas.filter(t => !t.hecha && String(t.texto || '').trim())
+        .sort((a, b) => String(a.creada || '').localeCompare(String(b.creada || '')));
+    if (!pendientes.length) return null;
+    const n = pendientes.length;
+    const lista = pendientes.slice(0, 3).map(t => String(t.texto).trim()).join(' · ');
+    return {
+        title: `✅ Tienes ${n} ${n === 1 ? 'tarea rápida' : 'tareas rápidas'} por hacer`,
+        body: `${lista}${n > 3 ? ` (+${n - 3} más)` : ''}`,
+    };
+}
+
+export function calcularOcurrencias({ recordatorios = [], habitos = [], tareas = [], rutina = [], rutinaOn = true, pagos = [], eventosPorDia = {}, tareasPorDia = {}, ahora = new Date() }) {
     const out = [];
     const hoyKey = ymd(ahora);
     const lecturas = leerLecturas();
     const dias = Array.from({ length: DIAS }, (_, i) => { const d = new Date(ahora); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() + i); return d; });
-    const add = (at, title, body, clave) => { if (at > ahora) out.push({ at, title, body, clave }); };
+    const add = (at, title, body, clave, abrir) => { if (at > ahora) out.push({ at, title, body, clave, ...(abrir ? { abrir } : {}) }); };
 
     recordatorios.filter(r => r.activo !== false).forEach(r => {
         if (r.sistema === 'resumen') {
@@ -58,6 +71,14 @@ export function calcularOcurrencias({ recordatorios = [], habitos = [], rutina =
                 const agenda = construirCuerpo(eventosPorDia[fecha] || [], tareasPorDia[fecha] || []);
                 add(enFecha(d, min), ia?.titulo || `☀️ Buenos días`, ia?.texto || agenda, `resumen-${fecha}`);
             });
+            return;
+        }
+        // Una vez al día, solo si hay tareas rápidas por hacer. Tocarla abre la lista.
+        if (r.sistema === 'tareas') {
+            const aviso = avisoTareas(tareas);
+            if (!aviso) return;
+            const min = aMin(r.hora || '07:00');
+            dias.forEach(d => add(enFecha(d, min), aviso.title, aviso.body, `tareas-${ymd(d)}`, 'tareas'));
             return;
         }
         if (r.sistema === 'lectura') {
@@ -127,7 +148,7 @@ function programarEscritorio(lista) {
         lista.filter(n => !disparadas.has(n.clave) && n.at.getTime() <= ahora && ahora - n.at.getTime() < 60000).forEach(n => {
             disparadas.add(n.clave);
             const aviso = new Notification(n.title, { body: n.body });
-            aviso.onclick = () => { window.focus(); window.desktop?.showWindow?.(); };
+            aviso.onclick = () => { window.focus(); window.desktop?.showWindow?.(); if (n.abrir) window.dispatchEvent(new CustomEvent('f360-abrir', { detail: n.abrir })); };
         });
         const prox = lista.find(n => n.at.getTime() > ahora);
         if (!prox) return;
@@ -161,7 +182,7 @@ export async function programarTodo(datos, googleToken) {
 
     if (lista.length) {
         await LocalNotifications.schedule({
-            notifications: lista.map((n, i) => conSonido({ id: ID_BASE + i, title: n.title, body: n.body, schedule: { at: n.at, allowWhileIdle: true } })),
+            notifications: lista.map((n, i) => conSonido({ id: ID_BASE + i, title: n.title, body: n.body, schedule: { at: n.at, allowWhileIdle: true }, ...(n.abrir ? { extra: { abrir: n.abrir } } : {}) })),
         });
     }
     try { localStorage.setItem(CLAVE_IDS, String(lista.length)); } catch { /* */ }
