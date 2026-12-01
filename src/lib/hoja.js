@@ -62,6 +62,20 @@ export function aFecha(v) {
     if (m) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
     throw new Error('Fecha inválida (usa AAAA-MM-DD)');
 }
+// Fecha y hora → "AAAA-MM-DDTHH:MM" (hora local). Acepta "AAAA-MM-DD HH:MM", "DD/MM/AAAA HH:MM"
+// o el número de serie de Sheets con fracción de día.
+export function aFechaHora(v) {
+    if (typeof v === 'number' && v > 20000) {
+        const dias = Math.floor(v);
+        const min = Math.round((v - dias) * 1440);
+        const fecha = new Date(Date.UTC(1899, 11, 30) + dias * 86400000).toISOString().slice(0, 10);
+        return `${fecha}T${String(Math.floor(min / 60) % 24).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
+    }
+    const s = norm(v).replace(/\s+/g, ' ');
+    const m = s.match(/^(.+?)[ T](\d{1,2}):(\d{2})(?::\d{2})?$/);
+    if (!m || Number(m[2]) > 23 || Number(m[3]) > 59) throw new Error('Fecha y hora inválidas (usa AAAA-MM-DD HH:MM)');
+    return `${aFecha(m[1])}T${m[2].padStart(2, '0')}:${m[3]}`;
+}
 const aBool = (v) => v === true || ['true', 'verdadero', 'sí', 'si', 'x', '1', 'yes'].includes(norm(v).toLowerCase());
 const aHora = (v) => {
     if (typeof v === 'number' && v >= 0 && v < 1) { const m = Math.round(v * 1440); return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`; }
@@ -374,6 +388,11 @@ const PESTANAS = [
                 return i.tipo === 'meta' ? { completada: e === 'hecha' } : { estado: e, movedAt: ahora() };
             }),
             col('Fecha', i => i.fechaLimite || i.fecha || '', (v, i) => (i.tipo === 'meta' ? { fechaLimite: vacio(v) ? null : aFecha(v) } : i.tipo === 'avance' ? { fecha: aFecha(v) } : {})),
+            // Recordatorio de una tarea (notificación en el celular): "AAAA-MM-DD HH:MM"; vacío lo quita.
+            col('Recordatorio', i => (i.tipo === 'tarea' && i.recordatorio ? String(i.recordatorio).replace('T', ' ') : ''), (v, i) => {
+                if (i.tipo !== 'tarea') { if (vacio(v)) return {}; throw new Error('Solo las tareas llevan recordatorio'); }
+                return { recordatorio: vacio(v) ? null : aFechaHora(v) };
+            }),
         ],
         crear: (f, c) => {
             const p = c.proyectoPorNombre(f.Proyecto); if (!p) throw new Error(`No existe el proyecto "${norm(f.Proyecto)}"`);
@@ -451,6 +470,7 @@ const LEEME = [
     ['• Abonar a una deuda: escribe el monto en "Abonar ahora". Marcar un hábito: TRUE en "Hecho hoy".'],
     ['• Presupuesto por abonos (mercado, gasolina…): escribe cada compra en "Abonar ahora" del ítem; se registra como gasto y "Abonado este mes" muestra lo que llevas.'],
     ['• Tareas rápidas (cosas pequeñas por hacer: comprar pañales…): agrega una fila con la tarea; marca TRUE en "Hecha" cuando esté lista.'],
+    ['• Recordatorio de una tarea de proyecto: escribe fecha y hora en "Recordatorio" (AAAA-MM-DD HH:MM) y llega como notificación al celular; déjalo vacío para quitarlo.'],
     ['• Activos (carro, computador, casa propia…): son patrimonio, no tocan el saldo. Actualiza su "Valor actual" cuando cambie.'],
     ['• La columna Estado y la pestaña Historial dicen si cada cambio se aplicó o por qué no.'],
     [''],
@@ -463,7 +483,7 @@ const LEEME = [
     ['Nunca se exportan: contraseñas de la bóveda, credenciales de proyectos ni el chat del coach.'],
 ];
 
-const LEEME_V = 4; // subir al cambiar LEEME: la pestaña se reescribe en la próxima sincronización
+const LEEME_V = 5; // subir al cambiar LEEME: la pestaña se reescribe en la próxima sincronización
 const HISTORIAL_ENC =['Fecha y hora', 'Pestaña', 'Acción', 'Registro', 'Detalle', 'Resultado'];
 const FIJAS = ['Léeme', 'Resumen'];
 const todasLasPestanas = () => [...FIJAS, ...PESTANAS.map(p => p.titulo), 'Historial'];

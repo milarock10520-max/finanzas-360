@@ -252,6 +252,7 @@ export default function App() {
     // recordatorios, hábitos, rutina y pagos). Se reprograma al cambiar los datos, al volver a
     // la app y cuando la IA termina de escribir el resumen o las lecturas (evento f360-reprogramar).
     const [reprogramar, setReprogramar] = useState(0);
+    const [proyectoPedido, setProyectoPedido] = useState(null); // proyecto a abrir al tocar su recordatorio
     useEffect(() => {
         const pedir = () => setReprogramar(n => n + 1);
         window.addEventListener('f360-reprogramar', pedir);
@@ -269,14 +270,18 @@ export default function App() {
 
     // Tocar una notificación que trae "abrir" (hoy: el aviso de tareas rápidas) lleva a esa pantalla.
     useEffect(() => {
-        const PANTALLAS = new Set(['tareas']);
-        const abrir = (destino) => { if (PANTALLAS.has(destino)) setActiveTab(destino); };
-        const enEscritorio = (e) => abrir(e.detail);
+        const PANTALLAS = new Set(['tareas', 'proyectos']);
+        const abrir = (destino, id) => {
+            if (!PANTALLAS.has(destino)) return;
+            if (destino === 'proyectos' && id) setProyectoPedido(String(id));
+            setActiveTab(destino);
+        };
+        const enEscritorio = (e) => abrir(e.detail?.abrir, e.detail?.id);
         window.addEventListener('f360-abrir', enEscritorio);
         let quitar = null;
         if (Capacitor.isNativePlatform()) {
             import('@capacitor/local-notifications')
-                .then(({ LocalNotifications }) => LocalNotifications.addListener('localNotificationActionPerformed', (a) => abrir(a?.notification?.extra?.abrir)))
+                .then(({ LocalNotifications }) => LocalNotifications.addListener('localNotificationActionPerformed', (a) => abrir(a?.notification?.extra?.abrir, a?.notification?.extra?.id)))
                 .then(h => { quitar = h; }).catch(() => {});
         }
         return () => { window.removeEventListener('f360-abrir', enEscritorio); quitar?.remove(); };
@@ -285,14 +290,14 @@ export default function App() {
         if (!user || !recordatoriosListos) return;
         const t = setTimeout(() => {
             programarTodo({
-                recordatorios, habitos, rutina, rutinaOn: recordatoriosOn, tareas,
+                recordatorios, habitos, rutina, rutinaOn: recordatoriosOn, tareas, proyectoItems, proyectos,
                 pagos: recordatoriosPagos({ deudas, cuentas, transacciones }),
             }, googleToken)
                 .then((n) => { if (n) console.log(`[notificaciones] ${n} programadas`); })
                 .catch((e) => console.warn('No se pudieron programar las notificaciones:', e));
         }, 2000); // agrupa cambios seguidos y espera a que lleguen las colecciones
         return () => clearTimeout(t);
-    }, [user, recordatoriosListos, recordatorios, habitos, rutina, recordatoriosOn, tareas, deudas, cuentas, transacciones, googleToken, reprogramar]);
+    }, [user, recordatoriosListos, recordatorios, habitos, rutina, recordatoriosOn, tareas, proyectoItems, proyectos, deudas, cuentas, transacciones, googleToken, reprogramar]);
 
     // Notificaciones (avisos de topes de gasto). En iOS usan notificaciones locales.
     const [notifPermiso, setNotifPermiso] = useState('default');
@@ -1113,7 +1118,7 @@ export default function App() {
                             <div className={HEADER_PROPIO.has(activeTab) ? '' : 'mt-5 space-y-8'}>
                                 {activeTab === 'habitos' && <HabitTracker habitos={habitos} genericAdd={genericAdd} genericUpdate={genericUpdate} genericDelete={genericDelete} onBack={volverTodo} />}
                                 {activeTab === 'rutina' && <RutinaSemanal rutina={rutina} genericAdd={genericAdd} genericUpdate={genericUpdate} genericDelete={genericDelete} googleToken={googleToken} onBack={volverTodo} />}
-                                {activeTab === 'proyectos' && <ProyectosSection proyectos={proyectos} proyectoItems={proyectoItems} proyectoCredenciales={proyectoCredenciales} vault={vault} genericAdd={genericAdd} genericUpdate={genericUpdate} genericDelete={genericDelete} onBack={volverTodo} />}
+                                {activeTab === 'proyectos' && <ProyectosSection abrirProyectoId={proyectoPedido} onProyectoAbierto={() => setProyectoPedido(null)} proyectos={proyectos} proyectoItems={proyectoItems} proyectoCredenciales={proyectoCredenciales} vault={vault} genericAdd={genericAdd} genericUpdate={genericUpdate} genericDelete={genericDelete} onBack={volverTodo} />}
                                 {activeTab === 'dashboard' && <DashboardView saldoActual={saldoActual} totalIngresos={totalIngresos} totalGastos={totalGastos} totalDeudaPendiente={totalDeudaPendiente} transacciones={transacciones} />}
                                 {activeTab === 'presupuesto' && <BudgetPlanner presupuestoItems={presupuestoItems} limites={limites} transacciones={transacciones} genericAdd={genericAdd} genericUpdate={genericUpdate} genericDelete={genericDelete} onEjecutarPago={handleEjecutarPago} notifPermiso={notifPermiso} onActivarNotif={activarNotificaciones} onBack={volverTodo} />}
                                 {activeTab === 'inversiones' && <InvestmentPortfolio transacciones={transacciones} metas={metas} activos={activos} onAgregarAporte={agregarAporteInversion} onQuitarAporte={quitarAporteInversion} totalInvertido={totalInvertido} genericAdd={genericAdd} genericUpdate={genericUpdate} genericDelete={genericDelete} prefillData={prefillData} setPrefillData={setPrefillData} activeTab={activeTab} pendingBudgetId={pendingBudgetId} setPendingBudgetId={setPendingBudgetId} setActiveTab={setActiveTab} onBack={volverTodo} />}

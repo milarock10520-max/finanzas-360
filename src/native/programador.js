@@ -2,7 +2,8 @@
 //
 // iOS solo guarda 64 notificaciones pendientes por app. En vez de repartir cupos fijos
 // (agenda, rutina, pagos…), aquí se calculan TODAS las ocurrencias de los próximos días
-// (resumen de la mañana, lectura del día, tareas rápidas, recordatorios, hábitos, rutina y pagos), se
+// (resumen de la mañana, lectura del día, tareas rápidas, recordatorios, hábitos, rutina, pagos y
+// recordatorios de tareas de proyectos), se
 // ordenan por hora y se programan las más próximas. Se reprograma cada vez que abres la
 // app o cambian los datos, así el cupo siempre cubre lo que viene.
 //
@@ -42,6 +43,14 @@ const LECTURAS_BASE = [
 ];
 
 // Todas las notificaciones de los próximos días: [{ at: Date, title, body, clave }]
+// "AAAA-MM-DDTHH:MM" (hora local) → Date, o null si no es válida.
+export const fechaRecordatorio = (s) => {
+    const m = String(s || '').match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
+    if (!m) return null;
+    const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), 0, 0);
+    return Number.isNaN(d.getTime()) ? null : d;
+};
+
 // Aviso de tareas rápidas: cuántas hay por hacer y las primeras.
 export function avisoTareas(tareas = []) {
     const pendientes = tareas.filter(t => !t.hecha && String(t.texto || '').trim())
@@ -55,12 +64,13 @@ export function avisoTareas(tareas = []) {
     };
 }
 
-export function calcularOcurrencias({ recordatorios = [], habitos = [], tareas = [], rutina = [], rutinaOn = true, pagos = [], eventosPorDia = {}, tareasPorDia = {}, ahora = new Date() }) {
+export function calcularOcurrencias({ recordatorios = [], habitos = [], tareas = [], proyectoItems = [], proyectos = [], rutina = [], rutinaOn = true, pagos = [], eventosPorDia = {}, tareasPorDia = {}, ahora = new Date() }) {
     const out = [];
     const hoyKey = ymd(ahora);
     const lecturas = leerLecturas();
     const dias = Array.from({ length: DIAS }, (_, i) => { const d = new Date(ahora); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() + i); return d; });
-    const add = (at, title, body, clave, abrir) => { if (at > ahora) out.push({ at, title, body, clave, ...(abrir ? { abrir } : {}) }); };
+    // abrir / abrirId: pantalla (y elemento) que se abre al tocar la notificación.
+    const add = (at, title, body, clave, abrir, abrirId) => { if (at > ahora) out.push({ at, title, body, clave, ...(abrir ? { abrir } : {}), ...(abrirId ? { abrirId } : {}) }); };
 
     recordatorios.filter(r => r.activo !== false).forEach(r => {
         if (r.sistema === 'resumen') {
@@ -130,6 +140,16 @@ export function calcularOcurrencias({ recordatorios = [], habitos = [], tareas =
 
     pagos.forEach(p => { if (p.at) add(p.at, p.title, p.body, `pago-${p.tag || p.title}-${p.at.getTime()}`); });
 
+    // Tareas de proyectos con recordatorio (fecha y hora locales "AAAA-MM-DDTHH:MM"). Solo si la
+    // tarea no está hecha y el proyecto no está archivado. Tocarla abre el proyecto.
+    proyectoItems.forEach(t => {
+        if (t.tipo !== 'tarea' || !t.recordatorio || t.estado === 'hecha') return;
+        const p = proyectos.find(x => x.id === t.proyectoId);
+        if (!p || p.estado === 'archivado') return;
+        const at = fechaRecordatorio(t.recordatorio);
+        if (at) add(at, `🔔 ${p.emoji ? `${p.emoji} ` : ''}${p.nombre || 'Proyecto'}`, t.titulo || 'Tarea pendiente', `proy-${t.id}`, 'proyectos', p.id);
+    });
+
     return out.sort((a, b) => a.at - b.at);
 }
 
@@ -148,7 +168,7 @@ function programarEscritorio(lista) {
         lista.filter(n => !disparadas.has(n.clave) && n.at.getTime() <= ahora && ahora - n.at.getTime() < 60000).forEach(n => {
             disparadas.add(n.clave);
             const aviso = new Notification(n.title, { body: n.body });
-            aviso.onclick = () => { window.focus(); window.desktop?.showWindow?.(); if (n.abrir) window.dispatchEvent(new CustomEvent('f360-abrir', { detail: n.abrir })); };
+            aviso.onclick = () => { window.focus(); window.desktop?.showWindow?.(); if (n.abrir) window.dispatchEvent(new CustomEvent('f360-abrir', { detail: { abrir: n.abrir, id: n.abrirId } })); };
         });
         const prox = lista.find(n => n.at.getTime() > ahora);
         if (!prox) return;
@@ -182,7 +202,7 @@ export async function programarTodo(datos, googleToken) {
 
     if (lista.length) {
         await LocalNotifications.schedule({
-            notifications: lista.map((n, i) => conSonido({ id: ID_BASE + i, title: n.title, body: n.body, schedule: { at: n.at, allowWhileIdle: true }, ...(n.abrir ? { extra: { abrir: n.abrir } } : {}) })),
+            notifications: lista.map((n, i) => conSonido({ id: ID_BASE + i, title: n.title, body: n.body, schedule: { at: n.at, allowWhileIdle: true }, ...(n.abrir ? { extra: { abrir: n.abrir, ...(n.abrirId ? { id: n.abrirId } : {}) } } : {}) })),
         });
     }
     try { localStorage.setItem(CLAVE_IDS, String(lista.length)); } catch { /* */ }
