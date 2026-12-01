@@ -4,6 +4,7 @@ import { onAuthStateChanged, GoogleAuthProvider, signInWithPopup, signInWithCred
 import { FirebaseAuthentication } from '@capacitor-firebase/authentication';
 import { estadoPermisoAvisos, pedirPermisoAvisos, enviarAviso } from './native/notificaciones';
 import { programarTodo } from './native/programador';
+import { repeticionesPendientes, siguienteRepeticion, idSiguiente } from './lib/proyectos';
 import { recordatoriosPagos, pagosProximos } from './lib/pagos';
 import { actualizarWidget, limpiarWidget } from './native/widget';
 import { prepararAudio } from './voz/audio';
@@ -247,6 +248,24 @@ export default function App() {
                 .catch(e => console.warn('No se pudo crear el recordatorio del sistema:', e));
         });
     }, [user, recordatoriosListos, recordatorios]);
+
+    // Tareas de proyectos que se repiten: al terminarlas se crea la siguiente en Pendiente.
+    // La copia usa un id fijo, así que si el teléfono y el PC lo hacen a la vez no se duplica.
+    const repeticionesHechas = useRef(new Set());
+    useEffect(() => {
+        if (!user) return;
+        const base = `artifacts/${appId}/users/${user.uid}/proyecto_items`;
+        repeticionesPendientes(proyectoItems).forEach(t => {
+            if (repeticionesHechas.current.has(t.id)) return;
+            const datos = siguienteRepeticion(t);
+            if (!datos) return;
+            repeticionesHechas.current.add(t.id);
+            const id = idSiguiente(t);
+            setDoc(doc(db, base, id), datos)
+                .then(() => updateDoc(doc(db, base, t.id), { siguienteId: id }))
+                .catch(e => { repeticionesHechas.current.delete(t.id); console.warn('No se pudo crear la siguiente tarea:', e); });
+        });
+    }, [user, proyectoItems]);
 
     // iOS y escritorio: UN solo programador para todas las notificaciones (resumen, lectura,
     // recordatorios, hábitos, rutina y pagos). Se reprograma al cambiar los datos, al volver a
@@ -1128,7 +1147,7 @@ export default function App() {
                                 {activeTab === 'cuentas' && <CuentasView cuentas={cuentas} transacciones={transacciones} genericAdd={genericAdd} genericUpdate={genericUpdate} genericDelete={genericDelete} onBack={volverTodo} />}
                                 {activeTab === 'deudas' && <DebtManager deudas={deudas} genericAdd={genericAdd} genericUpdate={genericUpdate} genericDelete={genericDelete} onBack={volverTodo} />}
                                 {activeTab === 'passwords' && <PasswordVault passwords={passwords} vault={vault} genericAdd={genericAdd} genericUpdate={genericUpdate} genericDelete={genericDelete} user={user} db={db} onBack={volverTodo} />}
-                                {activeTab === 'tareas' && <TareasRapidas tareas={tareas} aviso={recordatorios.find(r => r.id === 'sistema-tareas') || null} genericAdd={genericAdd} genericUpdate={genericUpdate} genericDelete={genericDelete} onBack={volverTodo} />}
+                                {activeTab === 'tareas' && <TareasRapidas tareas={tareas} proyectos={proyectos} aviso={recordatorios.find(r => r.id === 'sistema-tareas') || null} genericAdd={genericAdd} genericUpdate={genericUpdate} genericDelete={genericDelete} onBack={volverTodo} />}
                                 {activeTab === 'agenda' && <ProductivityHub genericAdd={genericAdd} genericUpdate={genericUpdate} genericDelete={genericDelete} googleToken={googleToken} setGoogleToken={setGoogleToken} onBack={volverTodo} />}
                             </div>
                         </>
