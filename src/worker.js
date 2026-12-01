@@ -9,6 +9,7 @@ import { onRequestPost as asistenteDiarioPost, onRequestOptions as asistenteDiar
 import { onRequestPost as vozTokenPost, onRequestOptions as vozTokenOptions } from '../functions/api/voz-token.js';
 import { contextPost as coachContextPost, pushPost as coachPushPost, memoriaPost as coachMemoriaPost, onRequestOptions as coachProactivoOptions } from '../functions/api/coach-proactivo.js';
 import { mcpPost, mcpGet } from '../functions/api/mcp.js';
+import { archivosHandler } from '../functions/api/archivos.js';
 import { metadatosRecurso, metadatosServidor, autorizarGet, loginGet as mcpLoginGet, esCallbackMcp, callbackGoogle as mcpCallbackGoogle, tokenPost as mcpTokenPost } from '../functions/api/mcp-oauth.js';
 
 export default {
@@ -26,6 +27,11 @@ export default {
             if (request.method === 'OPTIONS') return asistenteDiarioOptions(context);
             if (request.method === 'POST') return asistenteDiarioPost(context);
             return new Response('Method Not Allowed', { status: 405 });
+        }
+
+        // Archivos de los proyectos (KV): /api/archivos y /api/archivos/<id>
+        if (url.pathname === '/api/archivos' || url.pathname.startsWith('/api/archivos/')) {
+            return archivosHandler(context);
         }
 
         if (url.pathname === '/api/voz-token') {

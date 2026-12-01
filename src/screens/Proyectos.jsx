@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { Plus, Trash2, CheckCircle2, ArrowRightCircle, RotateCcw, Edit2, X, Shield, Eye, EyeOff, Lock, Copy, KeyRound, Search, Circle, Archive, FolderKanban, Server, FileCode, ChevronRight, ChevronDown, Bell, BellRing, ListChecks, Repeat, AlignLeft } from 'lucide-react';
 import { TareaDetalleSheet, AgendaSemana, CalendarioProyecto, ChipFecha } from './ProyectoTarea';
+import { ArchivosProyecto, MapaMental, ContactosProyecto } from './ProyectoRecursos';
 import { REPETIR, agendaSemana } from '../lib/proyectos';
 import { ScreenHeader, BottomSheet } from '../ui/f360.jsx';
 import { PlusToggle } from '../components/comunes';
@@ -507,7 +508,7 @@ export const ProyectoCredenciales = ({ proyectoId, credenciales, vault, genericA
     );
 };
 
-export const ProyectoDetail = ({ proyecto, items, credenciales = [], vault, onBack, onEdit, genericAdd, genericUpdate, genericDelete }) => {
+export const ProyectoDetail = ({ proyecto, items, todosLosItems = [], credenciales = [], vault, onBack, onEdit, genericAdd, genericUpdate, genericDelete }) => {
     const [vista, setVista] = useState('tareas');
     const [nuevaTarea, setNuevaTarea] = useState('');
     const [nuevaPrioridad, setNuevaPrioridad] = useState('media');
@@ -535,9 +536,15 @@ export const ProyectoDetail = ({ proyecto, items, credenciales = [], vault, onBa
         genericUpdate('proyecto_items', tarea.id, { estado: orden[idx], movedAt: new Date().toISOString() });
     };
 
+    const archivosYEnlaces = items.filter(i => i.tipo === 'archivo' || i.tipo === 'enlace').length;
+    const contactos = items.filter(i => i.tipo === 'contacto').length;
+
     const TABS = [
         { id: 'tareas', label: `Tareas${tareas.length ? ` (${tareas.length})` : ''}` },
         { id: 'calendario', label: 'Calendario' },
+        { id: 'mapa', label: `Mapa${(proyecto.mapa || []).length ? ` (${proyecto.mapa.length})` : ''}` },
+        { id: 'archivos', label: `Archivos${archivosYEnlaces ? ` (${archivosYEnlaces})` : ''}` },
+        { id: 'contactos', label: `Contactos${contactos ? ` (${contactos})` : ''}` },
         { id: 'avances', label: `Avances${avances.length ? ` (${avances.length})` : ''}` },
         { id: 'notas', label: `Notas${notas.length ? ` (${notas.length})` : ''}` },
         { id: 'metas', label: `Metas${metas.length ? ` (${metas.length})` : ''}` },
@@ -674,6 +681,9 @@ export const ProyectoDetail = ({ proyecto, items, credenciales = [], vault, onBa
             )}
 
             {vista === 'calendario' && <CalendarioProyecto tareas={tareas} onAbrirTarea={(t) => setTareaAbiertaId(t.id)} />}
+            {vista === 'mapa' && <MapaMental proyecto={proyecto} tareas={tareas} genericAdd={genericAdd} genericUpdate={genericUpdate} />}
+            {vista === 'archivos' && <ArchivosProyecto proyecto={proyecto} items={items} todosLosItems={todosLosItems} genericAdd={genericAdd} genericDelete={genericDelete} />}
+            {vista === 'contactos' && <ContactosProyecto proyecto={proyecto} items={items} genericAdd={genericAdd} genericUpdate={genericUpdate} genericDelete={genericDelete} />}
 
             {tareaAbiertaId && (
                 <DetalleTareaVivo tareaId={tareaAbiertaId} items={items} proyectos={[proyecto]} genericUpdate={genericUpdate} genericDelete={genericDelete} onClose={() => setTareaAbiertaId(null)} />
@@ -835,6 +845,7 @@ export const ProyectosSection = ({ abrirProyectoId = null, onProyectoAbierto, pr
                     key={proyectoActual.id}
                     proyecto={proyectoActual}
                     items={proyectoItems.filter(i => i.proyectoId === proyectoActual.id)}
+                    todosLosItems={proyectoItems}
                     credenciales={proyectoCredenciales.filter(c => c.proyectoId === proyectoActual.id)}
                     vault={vault}
                     onBack={() => setSelectedProjectId(null)}

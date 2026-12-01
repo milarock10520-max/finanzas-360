@@ -24,6 +24,11 @@
     {
       "binding": "GOOGLE_TOKENS",
       "id": "5b9dd6a91d2e4a049d3f6fb3f655249a"
+    },
+    // Archivos de los proyectos: mismo espacio KV, claves con prefijo "archivo/<uid>/".
+    {
+      "binding": "ARCHIVOS",
+      "id": "5b9dd6a91d2e4a049d3f6fb3f655249a"
     }
   ]
 }
