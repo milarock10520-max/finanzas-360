@@ -25,6 +25,7 @@
 import { dateKey, calcStreak, esGastoConsumo, abonadoDelMes } from './finanzas';
 import { esPosicionInversion, aportesDe, depositado } from './inversiones';
 import { saldoDeuda } from './deudas';
+import { REPETIR } from './proyectos';
 
 const API = 'https://sheets.googleapis.com/v4/spreadsheets';
 export const SCOPE_HOJA = 'https://www.googleapis.com/auth/drive.file';
@@ -387,7 +388,16 @@ const PESTANAS = [
                 const e = enumDe(['pendiente', 'en_curso', 'hecha'], 'Estado')(v);
                 return i.tipo === 'meta' ? { completada: e === 'hecha' } : { estado: e, movedAt: ahora() };
             }),
-            col('Fecha', i => i.fechaLimite || i.fecha || '', (v, i) => (i.tipo === 'meta' ? { fechaLimite: vacio(v) ? null : aFecha(v) } : i.tipo === 'avance' ? { fecha: aFecha(v) } : {})),
+            // Fecha: en tareas es cuándo vence; en metas, la fecha límite; en avances, el día del avance.
+            col('Fecha', i => (i.tipo === 'tarea' ? i.vence || '' : i.fechaLimite || i.fecha || ''), (v, i) => (i.tipo === 'meta' ? { fechaLimite: vacio(v) ? null : aFecha(v) } : i.tipo === 'avance' ? { fecha: aFecha(v) } : { vence: vacio(v) ? null : aFecha(v) })),
+            col('La hago el', i => (i.tipo === 'tarea' ? i.planeada || '' : ''), (v, i) => {
+                if (i.tipo !== 'tarea') { if (vacio(v)) return {}; throw new Error('Solo las tareas llevan "La hago el"'); }
+                return { planeada: vacio(v) ? null : aFecha(v) };
+            }),
+            col('Repetir', i => (i.tipo === 'tarea' ? i.repetir || '' : ''), (v, i) => {
+                if (i.tipo !== 'tarea') { if (vacio(v)) return {}; throw new Error('Solo las tareas se repiten'); }
+                return { repetir: vacio(v) ? null : enumDe(Object.keys(REPETIR), 'Repetir')(v) };
+            }),
             // Recordatorio de una tarea (notificación en el celular): "AAAA-MM-DD HH:MM"; vacío lo quita.
             col('Recordatorio', i => (i.tipo === 'tarea' && i.recordatorio ? String(i.recordatorio).replace('T', ' ') : ''), (v, i) => {
                 if (i.tipo !== 'tarea') { if (vacio(v)) return {}; throw new Error('Solo las tareas llevan recordatorio'); }
@@ -400,7 +410,13 @@ const PESTANAS = [
             const base = { proyectoId: p.id, tipo, createdAt: ahora() };
             if (tipo === 'avance') return { coleccion: 'proyecto_items', datos: { ...base, texto: aTexto(f.Texto, 'Texto'), fecha: vacio(f.Fecha) ? dateKey() : aFecha(f.Fecha) } };
             if (tipo === 'meta') return { coleccion: 'proyecto_items', datos: { ...base, titulo: aTexto(f.Texto, 'Texto'), fechaLimite: vacio(f.Fecha) ? null : aFecha(f.Fecha), completada: false } };
-            return { coleccion: 'proyecto_items', datos: { ...base, titulo: aTexto(f.Texto, 'Texto'), estado: 'pendiente', prioridad: 'media', movedAt: ahora() } };
+            return { coleccion: 'proyecto_items', datos: {
+                ...base, titulo: aTexto(f.Texto, 'Texto'), estado: 'pendiente', prioridad: 'media', movedAt: ahora(),
+                vence: vacio(f.Fecha) ? null : aFecha(f.Fecha),
+                planeada: vacio(f['La hago el']) ? null : aFecha(f['La hago el']),
+                repetir: vacio(f.Repetir) ? null : enumDe(Object.keys(REPETIR), 'Repetir')(f.Repetir),
+                recordatorio: vacio(f.Recordatorio) ? null : aFechaHora(f.Recordatorio),
+            } };
         },
     },
 ];
@@ -471,6 +487,7 @@ const LEEME = [
     ['• Presupuesto por abonos (mercado, gasolina…): escribe cada compra en "Abonar ahora" del ítem; se registra como gasto y "Abonado este mes" muestra lo que llevas.'],
     ['• Tareas rápidas (cosas pequeñas por hacer: comprar pañales…): agrega una fila con la tarea; marca TRUE en "Hecha" cuando esté lista.'],
     ['• Recordatorio de una tarea de proyecto: escribe fecha y hora en "Recordatorio" (AAAA-MM-DD HH:MM) y llega como notificación al celular; déjalo vacío para quitarlo.'],
+    ['• Tareas de proyectos: "Fecha" es cuándo vence y "La hago el" el día planeado para trabajarla. "Repetir" (diaria, semanal, quincenal, mensual, anual) crea la siguiente al marcarla hecha.'],
     ['• Activos (carro, computador, casa propia…): son patrimonio, no tocan el saldo. Actualiza su "Valor actual" cuando cambie.'],
     ['• La columna Estado y la pestaña Historial dicen si cada cambio se aplicó o por qué no.'],
     [''],
@@ -483,7 +500,7 @@ const LEEME = [
     ['Nunca se exportan: contraseñas de la bóveda, credenciales de proyectos ni el chat del coach.'],
 ];
 
-const LEEME_V = 5; // subir al cambiar LEEME: la pestaña se reescribe en la próxima sincronización
+const LEEME_V = 6; // subir al cambiar LEEME: la pestaña se reescribe en la próxima sincronización
 const HISTORIAL_ENC =['Fecha y hora', 'Pestaña', 'Acción', 'Registro', 'Detalle', 'Resultado'];
 const FIJAS = ['Léeme', 'Resumen'];
 const todasLasPestanas = () => [...FIJAS, ...PESTANAS.map(p => p.titulo), 'Historial'];

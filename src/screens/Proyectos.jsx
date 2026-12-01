@@ -1,5 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
-import { Plus, Trash2, CheckCircle2, ArrowRightCircle, RotateCcw, Edit2, X, Shield, Eye, EyeOff, Lock, Copy, KeyRound, Search, Circle, Archive, FolderKanban, Server, FileCode, ChevronRight, ChevronDown, Bell, BellRing } from 'lucide-react';
+import { Plus, Trash2, CheckCircle2, ArrowRightCircle, RotateCcw, Edit2, X, Shield, Eye, EyeOff, Lock, Copy, KeyRound, Search, Circle, Archive, FolderKanban, Server, FileCode, ChevronRight, ChevronDown, Bell, BellRing, ListChecks, Repeat, AlignLeft } from 'lucide-react';
+import { TareaDetalleSheet, AgendaSemana, CalendarioProyecto, ChipFecha } from './ProyectoTarea';
+import { REPETIR, agendaSemana } from '../lib/proyectos';
 import { ScreenHeader, BottomSheet } from '../ui/f360.jsx';
 import { PlusToggle } from '../components/comunes';
 import { decryptText, encryptText } from '../lib/boveda';
@@ -83,6 +85,18 @@ const RecordatorioTareaSheet = ({ tarea, onGuardar, onClose }) => {
                 </div>
             </div>
         </BottomSheet>
+    );
+};
+
+// Detalle de una tarea con los datos en vivo (se cierra solo si la tarea se borra).
+const DetalleTareaVivo = ({ tareaId, items, proyectos, genericUpdate, genericDelete, onClose }) => {
+    const t = items.find(i => i.id === tareaId);
+    if (!t) return null;
+    return (
+        <TareaDetalleSheet key={t.id} tarea={t} proyecto={proyectos.find(p => p.id === t.proyectoId)}
+            onActualizar={(datos) => genericUpdate('proyecto_items', t.id, datos)}
+            onCambiarEstado={(estado) => genericUpdate('proyecto_items', t.id, { estado, movedAt: new Date().toISOString() })}
+            onBorrar={() => genericDelete('proyecto_items', t.id)} onClose={onClose} />
     );
 };
 
@@ -502,6 +516,7 @@ export const ProyectoDetail = ({ proyecto, items, credenciales = [], vault, onBa
     const [nuevaMeta, setNuevaMeta] = useState('');
     const [nuevaMetaFecha, setNuevaMetaFecha] = useState('');
     const [tareaRecordatorio, setTareaRecordatorio] = useState(null);
+    const [tareaAbiertaId, setTareaAbiertaId] = useState(null);
 
     const c = RUTINA_COLORS[proyecto.color] || RUTINA_COLORS.gris;
     const tareas = items.filter(i => i.tipo === 'tarea');
@@ -522,6 +537,7 @@ export const ProyectoDetail = ({ proyecto, items, credenciales = [], vault, onBa
 
     const TABS = [
         { id: 'tareas', label: `Tareas${tareas.length ? ` (${tareas.length})` : ''}` },
+        { id: 'calendario', label: 'Calendario' },
         { id: 'avances', label: `Avances${avances.length ? ` (${avances.length})` : ''}` },
         { id: 'notas', label: `Notas${notas.length ? ` (${notas.length})` : ''}` },
         { id: 'metas', label: `Metas${metas.length ? ` (${metas.length})` : ''}` },
@@ -594,10 +610,24 @@ export const ProyectoDetail = ({ proyecto, items, credenciales = [], vault, onBa
                                         {colTareas.length === 0 && <p className="text-xs text-slate-300 text-center py-4">Vacío</p>}
                                         {colTareas.map((t, i) => (
                                             <div key={t.id} style={{ animationDelay: `${i * 30}ms` }} className="bg-white p-3 rounded-xl shadow-sm border border-slate-100 animate-in zoom-in-95 duration-300">
-                                                <div className="flex items-start gap-2">
+                                                <button type="button" onClick={() => setTareaAbiertaId(t.id)} aria-label={`Abrir ${t.titulo}`} className="flex items-start gap-2 w-full text-left"
+                                                    style={{ background: 'none', border: 0, padding: 0, cursor: 'pointer', fontFamily: 'inherit' }}>
                                                     <span className={`w-2 h-2 rounded-full mt-1.5 shrink-0 ${PRIORIDAD_DOT[t.prioridad] || PRIORIDAD_DOT.media}`} />
                                                     <p className={`flex-1 text-sm font-medium leading-snug ${t.estado === 'hecha' ? 'text-slate-400 line-through' : 'text-slate-700'}`}>{t.titulo}</p>
-                                                </div>
+                                                </button>
+                                                {(t.planeada || t.vence || t.repetir || (t.pasos || []).length > 0 || t.descripcion) && (
+                                                    <div style={{ marginTop: 8, marginLeft: 16, display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center' }}>
+                                                        {t.planeada && t.estado !== 'hecha' && <ChipFecha fecha={t.planeada} tipo="planeada" />}
+                                                        {t.vence && <ChipFecha fecha={t.vence} tipo="vence" hecha={t.estado === 'hecha'} />}
+                                                        {(t.pasos || []).length > 0 && (
+                                                            <span className="num" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11.5, fontWeight: 700, color: 'var(--text-3)', letterSpacing: 0 }}>
+                                                                <ListChecks size={12} aria-hidden="true" />{t.pasos.filter(p => p.hecho).length}/{t.pasos.length}
+                                                            </span>
+                                                        )}
+                                                        {t.repetir && <span title={REPETIR[t.repetir]} style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 11.5, fontWeight: 700, color: 'var(--text-3)' }}><Repeat size={12} aria-hidden="true" />{REPETIR[t.repetir].replace('Cada ', '')}</span>}
+                                                        {t.descripcion && <AlignLeft size={12} aria-label="Tiene descripción" style={{ color: 'var(--text-3)' }} />}
+                                                    </div>
+                                                )}
                                                 {t.recordatorio && t.estado !== 'hecha' && (() => {
                                                     const vencido = (deLocal(t.recordatorio) || 0) <= new Date();
                                                     return (
@@ -641,6 +671,12 @@ export const ProyectoDetail = ({ proyecto, items, credenciales = [], vault, onBa
                             onGuardar={(valor) => genericUpdate('proyecto_items', tareaRecordatorio.id, { recordatorio: valor })} />
                     )}
                 </div>
+            )}
+
+            {vista === 'calendario' && <CalendarioProyecto tareas={tareas} onAbrirTarea={(t) => setTareaAbiertaId(t.id)} />}
+
+            {tareaAbiertaId && (
+                <DetalleTareaVivo tareaId={tareaAbiertaId} items={items} proyectos={[proyecto]} genericUpdate={genericUpdate} genericDelete={genericDelete} onClose={() => setTareaAbiertaId(null)} />
             )}
 
             {vista === 'avances' && (
@@ -769,6 +805,9 @@ export const ProyectosSection = ({ abrirProyectoId = null, onProyectoAbierto, pr
     const [selectedProjectId, setSelectedProjectId] = useState(null);
     const [editorProyecto, setEditorProyecto] = useState(null); // null | 'nuevo' | proyecto
     const [showArchived, setShowArchived] = useState(false);
+    const [vistaLista, setVistaLista] = useState('proyectos'); // 'proyectos' | 'semana'
+    const [tareaSemanaId, setTareaSemanaId] = useState(null);
+    const atrasadasSemana = agendaSemana(proyectoItems, proyectos).atrasadas.length;
 
     const activos = proyectos.filter(p => p.estado !== 'archivado');
     const archivados = proyectos.filter(p => p.estado === 'archivado');
@@ -859,15 +898,35 @@ export const ProyectosSection = ({ abrirProyectoId = null, onProyectoAbierto, pr
                 </div>
             </section>
 
+            {activos.length > 0 && (
+                <div className="seg rise d3" role="tablist" aria-label="Vista de proyectos" style={{ marginTop: 14 }}>
+                    <span className="thumb" style={{ transform: vistaLista === 'semana' ? 'translateX(100%)' : 'translateX(0)' }} />
+                    <button type="button" role="tab" aria-selected={vistaLista === 'proyectos'} className={vistaLista === 'proyectos' ? 'on' : ''} onClick={() => setVistaLista('proyectos')}>Proyectos</button>
+                    <button type="button" role="tab" aria-selected={vistaLista === 'semana'} className={vistaLista === 'semana' ? 'on' : ''} onClick={() => setVistaLista('semana')}>
+                        Esta semana
+                        {atrasadasSemana > 0 && <span className="num" style={{ minWidth: 20, height: 20, padding: '0 6px', borderRadius: 10, background: 'var(--expense)', color: '#fff', fontSize: 11, display: 'grid', placeItems: 'center', letterSpacing: 0 }}>{atrasadasSemana}</span>}
+                    </button>
+                </div>
+            )}
+
             {activos.length === 0 && (
                 <p style={{ textAlign: 'center', color: 'var(--text-3)', marginTop: 24, fontSize: 14, lineHeight: 1.5 }}>Crea tu primer proyecto laboral con +: tendrá su tablero de tareas, bitácora de avances, notas y metas.</p>
             )}
 
+            {vistaLista === 'semana' && activos.length > 0 ? (
+                <div style={{ marginTop: 14 }}>
+                    <AgendaSemana proyectos={proyectos} items={proyectoItems} onAbrirTarea={(t) => setTareaSemanaId(t.id)} />
+                    {tareaSemanaId && (
+                        <DetalleTareaVivo tareaId={tareaSemanaId} items={proyectoItems} proyectos={proyectos} genericUpdate={genericUpdate} genericDelete={genericDelete} onClose={() => setTareaSemanaId(null)} />
+                    )}
+                </div>
+            ) : (
             <div style={{ marginTop: 14, display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: 12 }}>
                 {activos.map((p, i) => <CardProyecto key={p.id} p={p} index={i} />)}
             </div>
+            )}
 
-            {archivados.length > 0 && (
+            {vistaLista === 'proyectos' && archivados.length > 0 && (
                 <div style={{ marginTop: 18 }}>
                     <button type="button" onClick={() => setShowArchived(!showArchived)} className="chip" aria-expanded={showArchived}>
                         <ChevronDown size={14} aria-hidden="true" style={{ transform: showArchived ? 'none' : 'rotate(-90deg)', transition: 'transform .3s' }} /> Archivados ({archivados.length})
