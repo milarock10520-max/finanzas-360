@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { Plus, Trash2, CheckCircle2, ArrowRightCircle, RotateCcw, Edit2, X, Shield, Eye, EyeOff, Lock, Copy, KeyRound, Search, Circle, Archive, FolderKanban, Server, FileCode, ChevronRight, ChevronDown } from 'lucide-react';
+import { Plus, Trash2, CheckCircle2, ArrowRightCircle, RotateCcw, Edit2, X, Shield, Eye, EyeOff, Lock, Copy, KeyRound, Search, Circle, Archive, FolderKanban, Server, FileCode, ChevronRight, ChevronDown, Bell, BellRing } from 'lucide-react';
 import { ScreenHeader, BottomSheet } from '../ui/f360.jsx';
 import { PlusToggle } from '../components/comunes';
 import { decryptText, encryptText } from '../lib/boveda';
@@ -20,6 +20,71 @@ export const KANBAN_COLS = [
 ];
 
 export const PRIORIDAD_DOT = { alta: 'bg-rose-500', media: 'bg-amber-400', baja: 'bg-slate-300' };
+
+// --- Recordatorio de una tarea: "AAAA-MM-DDTHH:MM" en hora local (lo programa src/native/programador.js) ---
+const aLocal = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}T${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+const deLocal = (s) => { const d = s ? new Date(`${s}:00`) : null; return d && !Number.isNaN(d.getTime()) ? d : null; };
+export const textoRecordatorio = (s) => {
+    const d = deLocal(s);
+    if (!d) return '';
+    const hoy = new Date(); hoy.setHours(0, 0, 0, 0);
+    const dia = new Date(d); dia.setHours(0, 0, 0, 0);
+    const dif = Math.round((dia - hoy) / 86400000);
+    const hora = d.toLocaleTimeString('es-CO', { hour: 'numeric', minute: '2-digit' });
+    if (dif === 0) return `Hoy, ${hora}`;
+    if (dif === 1) return `Mañana, ${hora}`;
+    if (dif === -1) return `Ayer, ${hora}`;
+    return `${d.toLocaleDateString('es-CO', { weekday: 'short', day: 'numeric', month: 'short' }).replace(/\.|,/g, '')}, ${hora}`;
+};
+
+// Hoja para poner, cambiar o quitar el recordatorio de una tarea.
+const RecordatorioTareaSheet = ({ tarea, onGuardar, onClose }) => {
+    const sugerido = () => { const d = new Date(); d.setDate(d.getDate() + 1); d.setHours(9, 0, 0, 0); return aLocal(d); };
+    const [valor, setValor] = useState(tarea.recordatorio || sugerido());
+    const atajos = (() => {
+        const ahora = new Date();
+        const enUnaHora = new Date(ahora.getTime() + 60 * 60 * 1000); enUnaHora.setSeconds(0, 0);
+        const estaTarde = new Date(ahora); estaTarde.setHours(18, 0, 0, 0);
+        const manana = new Date(ahora); manana.setDate(manana.getDate() + 1); manana.setHours(9, 0, 0, 0);
+        const lunes = new Date(ahora); lunes.setDate(lunes.getDate() + ((8 - lunes.getDay()) % 7 || 7)); lunes.setHours(9, 0, 0, 0);
+        return [
+            { label: 'En 1 hora', d: enUnaHora },
+            ...(estaTarde > ahora ? [{ label: 'Hoy 6:00 p. m.', d: estaTarde }] : []),
+            { label: 'Mañana 9:00 a. m.', d: manana },
+            { label: 'Lunes 9:00 a. m.', d: lunes },
+        ];
+    })();
+    const fecha = deLocal(valor);
+    const pasado = !!fecha && fecha <= new Date();
+    return (
+        <BottomSheet open onClose={onClose} label="Recordatorio de la tarea" style={{ maxWidth: 520 }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 14, padding: '14px 20px 8px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                    <span className="tile" style={{ background: 'var(--primary-soft)', color: 'var(--primary)' }}><BellRing size={18} aria-hidden="true" /></span>
+                    <div style={{ minWidth: 0 }}>
+                        <h2 style={{ margin: 0, fontSize: 17, fontWeight: 800 }}>Recordarme esta tarea</h2>
+                        <p style={{ margin: 0, fontSize: 13, color: 'var(--text-2)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{tarea.titulo}</p>
+                    </div>
+                </div>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    {atajos.map(a => (
+                        <button key={a.label} type="button" className={`chip ${valor === aLocal(a.d) ? 'on' : ''}`} onClick={() => setValor(aLocal(a.d))}>{a.label}</button>
+                    ))}
+                </div>
+                <label className="field"><span className="field-label">Fecha y hora</span>
+                    <input type="datetime-local" className="input" value={valor} min={aLocal(new Date())} onChange={e => setValor(e.target.value)} /></label>
+                {pasado && <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--warn)' }}>Esa hora ya pasó: elige una fecha futura.</span>}
+                <span style={{ fontSize: 12, color: 'var(--text-3)', lineHeight: 1.4 }}>Te llega como notificación al celular (y al computador si la app está abierta). Si marcas la tarea como hecha antes, no te avisa.</span>
+                <div style={{ display: 'flex', gap: 8 }}>
+                    {tarea.recordatorio && (
+                        <button type="button" className="btn btn-ghost" onClick={() => { onGuardar(null); onClose(); }} style={{ flex: 1 }}>Quitar</button>
+                    )}
+                    <button type="button" className="btn btn-primary" disabled={!fecha || pasado} onClick={() => { onGuardar(valor); onClose(); }} style={{ flex: 2 }}>Guardar recordatorio</button>
+                </div>
+            </div>
+        </BottomSheet>
+    );
+};
 
 export const tiempoRelativo = (iso) => {
     if (!iso) return '';
@@ -436,6 +501,7 @@ export const ProyectoDetail = ({ proyecto, items, credenciales = [], vault, onBa
     const [nuevaNota, setNuevaNota] = useState('');
     const [nuevaMeta, setNuevaMeta] = useState('');
     const [nuevaMetaFecha, setNuevaMetaFecha] = useState('');
+    const [tareaRecordatorio, setTareaRecordatorio] = useState(null);
 
     const c = RUTINA_COLORS[proyecto.color] || RUTINA_COLORS.gris;
     const tareas = items.filter(i => i.tipo === 'tarea');
@@ -532,7 +598,23 @@ export const ProyectoDetail = ({ proyecto, items, credenciales = [], vault, onBa
                                                     <span className={`w-2 h-2 rounded-full mt-1.5 shrink-0 ${PRIORIDAD_DOT[t.prioridad] || PRIORIDAD_DOT.media}`} />
                                                     <p className={`flex-1 text-sm font-medium leading-snug ${t.estado === 'hecha' ? 'text-slate-400 line-through' : 'text-slate-700'}`}>{t.titulo}</p>
                                                 </div>
+                                                {t.recordatorio && t.estado !== 'hecha' && (() => {
+                                                    const vencido = (deLocal(t.recordatorio) || 0) <= new Date();
+                                                    return (
+                                                        <button type="button" onClick={() => setTareaRecordatorio(t)} aria-label={`Recordatorio: ${textoRecordatorio(t.recordatorio)}. Cambiar`}
+                                                            style={{ marginTop: 8, marginLeft: 16, display: 'inline-flex', alignItems: 'center', gap: 5, padding: '4px 9px', borderRadius: 9, border: 0, cursor: 'pointer', fontFamily: 'inherit', fontSize: 12, fontWeight: 700,
+                                                                background: vencido ? 'var(--warn-soft)' : 'var(--primary-soft)', color: vencido ? 'var(--warn)' : 'var(--primary)' }}>
+                                                            <Bell size={12} aria-hidden="true" />{textoRecordatorio(t.recordatorio)}{vencido ? ' · ya pasó' : ''}
+                                                        </button>
+                                                    );
+                                                })()}
                                                 <div className="flex justify-end gap-1 mt-2">
+                                                    {col.id !== 'hecha' && (
+                                                        <button onClick={() => setTareaRecordatorio(t)} className={`p-1.5 rounded-lg hover:bg-slate-100 transition-colors ${t.recordatorio ? 'text-sky-500' : 'text-slate-400'}`}
+                                                            title={t.recordatorio ? 'Cambiar recordatorio' : 'Poner recordatorio'} aria-label={t.recordatorio ? 'Cambiar recordatorio' : 'Poner recordatorio'}>
+                                                            <Bell size={15} />
+                                                        </button>
+                                                    )}
                                                     {col.id !== 'pendiente' && (
                                                         <button onClick={() => moverTarea(t, -1)} className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-400 transition-colors" title="Retroceder">
                                                             <RotateCcw size={15} />
@@ -554,6 +636,10 @@ export const ProyectoDetail = ({ proyecto, items, credenciales = [], vault, onBa
                             );
                         })}
                     </div>
+                    {tareaRecordatorio && (
+                        <RecordatorioTareaSheet key={tareaRecordatorio.id} tarea={tareaRecordatorio} onClose={() => setTareaRecordatorio(null)}
+                            onGuardar={(valor) => genericUpdate('proyecto_items', tareaRecordatorio.id, { recordatorio: valor })} />
+                    )}
                 </div>
             )}
 
@@ -679,7 +765,7 @@ export const ProyectoDetail = ({ proyecto, items, credenciales = [], vault, onBa
     );
 };
 
-export const ProyectosSection = ({ proyectos, proyectoItems, proyectoCredenciales = [], vault, genericAdd, genericUpdate, genericDelete, onBack }) => {
+export const ProyectosSection = ({ abrirProyectoId = null, onProyectoAbierto, proyectos, proyectoItems, proyectoCredenciales = [], vault, genericAdd, genericUpdate, genericDelete, onBack }) => {
     const [selectedProjectId, setSelectedProjectId] = useState(null);
     const [editorProyecto, setEditorProyecto] = useState(null); // null | 'nuevo' | proyecto
     const [showArchived, setShowArchived] = useState(false);
@@ -687,6 +773,13 @@ export const ProyectosSection = ({ proyectos, proyectoItems, proyectoCredenciale
     const activos = proyectos.filter(p => p.estado !== 'archivado');
     const archivados = proyectos.filter(p => p.estado === 'archivado');
     const proyectoActual = proyectos.find(p => p.id === selectedProjectId);
+
+    // Al tocar el recordatorio de una tarea se abre su proyecto (cuando ya cargaron los proyectos).
+    useEffect(() => {
+        if (!abrirProyectoId || !proyectos.some(p => p.id === abrirProyectoId)) return;
+        setSelectedProjectId(abrirProyectoId);
+        onProyectoAbierto?.();
+    }, [abrirProyectoId, proyectos, onProyectoAbierto]);
 
     const handleSaveProyecto = async (datos) => {
         if (editorProyecto && editorProyecto !== 'nuevo') {
@@ -700,6 +793,7 @@ export const ProyectosSection = ({ proyectos, proyectoItems, proyectoCredenciale
         return (
             <>
                 <ProyectoDetail
+                    key={proyectoActual.id}
                     proyecto={proyectoActual}
                     items={proyectoItems.filter(i => i.proyectoId === proyectoActual.id)}
                     credenciales={proyectoCredenciales.filter(c => c.proyectoId === proyectoActual.id)}
