@@ -52,6 +52,7 @@ const desdeFs = (f) => {
 const aFields = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, aFirestore(v)]));
 
 let docs; // ruta relativa -> fields (formato REST)
+let fallarPatchEn = null; // ruta relativa cuyo PATCH debe fallar (500) en la prueba que lo pida
 let registro; // { metodo, ruta, tipo }
 const ruta = (uid, col, id) => `${PREFIJO}${uid}/${col}${id ? `/${id}` : ''}`;
 const sembrar = (uid, col, id, datos) => docs.set(ruta(uid, col, id), aFields(datos));
@@ -98,6 +99,7 @@ async function firestoreFalso(url, init) {
         if (metodo === 'GET') { registro.push({ metodo, ruta: rel, tipo: 'leer' }); return existe ? r(docREST(rel)) : r({ error: 'no' }, 404); }
         if (metodo === 'PATCH') {
             registro.push({ metodo, ruta: rel, tipo: 'actualizar' });
+            if (fallarPatchEn === rel) return r({ error: 'fallo simulado' }, 500);
             assert.equal(u.searchParams.get('currentDocument.exists'), 'true');
             if (!existe) return r({ error: 'no' }, 404);
             const mascara = u.searchParams.getAll('updateMask.fieldPaths');
@@ -512,6 +514,24 @@ test('registrar_movimiento: pago de presupuesto normal marca pagado; por abonos 
     assert.equal(doc('uidA', 'presupuesto', 'p2').lastPaid, '');
     err(await llamar(TOKEN_W, 'registrar_movimiento', { tipo: 'ingreso', monto: 1, categoria: 'Venta', presupuesto_id: 'p2' }), /solo aplica a gastos/);
     err(await llamar(TOKEN_W, 'registrar_movimiento', { tipo: 'gasto', monto: 1, categoria: 'Otros', presupuesto_id: 'noexiste' }), /No existe/);
+});
+
+test('registrar_movimiento: si falla marcar el presupuesto, devuelve éxito con aviso y una sola transacción', async () => {
+    const antes = [...docs.keys()].filter(k => k.includes('/transacciones/')).length;
+    fallarPatchEn = [...docs.keys()].find(k => k.endsWith('/presupuesto/p1'));
+    assert.ok(fallarPatchEn);
+    try {
+        const r = await llamar(TOKEN_W, 'registrar_movimiento', { tipo: 'gasto', monto: 1200000, categoria: 'Vivienda (Arriendo/Hipoteca)', concepto: 'Arriendo', presupuesto_id: 'p1' });
+        assert.equal(r.isError, false, r.content?.[0]?.text);
+        const s = r.structuredContent;
+        assert.ok(s.movimiento.id);
+        assert.match(s.aviso, /no lo registres de nuevo/);
+        assert.match(r.content[0].text, /no lo registres de nuevo/);
+        assert.equal(s.presupuesto.pagado_este_mes, false);
+        assert.equal(doc('uidA', 'transacciones', s.movimiento.id).monto, 1200000);
+    } finally { fallarPatchEn = null; }
+    assert.equal([...docs.keys()].filter(k => k.includes('/transacciones/')).length, antes + 1);
+    assert.equal(registro.filter(x => x.tipo === 'crear' && x.ruta.includes('/transacciones/')).length, 1);
 });
 
 test('registrar_movimiento: validaciones', async () => {

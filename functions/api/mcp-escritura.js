@@ -209,11 +209,19 @@ export const HERRAMIENTAS_ESCRITURA = [
             const datos = { tipo, monto: valor, concepto, categoria, fecha: f, cuentaId: cuenta ? cuenta.id : null, ...(item?.porAbonos ? { presupuestoId: item.id } : {}), origen: 'mcp', createdAt: ahoraISO() };
             const nuevo = await db.crear('transacciones', datos);
             const extra = {};
+            let aviso = '';
             if (item && !item.porAbonos) {
-                await db.actualizar('presupuesto', item.id, { lastPaid: hoyKey().slice(0, 7) });
-                extra.presupuesto = { id: item.id, concepto: item.concepto, pagado_este_mes: true };
+                // El movimiento ya quedó guardado: si esta segunda escritura falla no se devuelve error (el asistente reintentaría y duplicaría el gasto).
+                try {
+                    await db.actualizar('presupuesto', item.id, { lastPaid: hoyKey().slice(0, 7) });
+                    extra.presupuesto = { id: item.id, concepto: item.concepto, pagado_este_mes: true };
+                } catch {
+                    aviso = 'El gasto quedó registrado, pero no se pudo marcar el ítem del presupuesto como pagado este mes; no lo registres de nuevo. Márcalo con actualizar_item_presupuesto.';
+                    extra.presupuesto = { id: item.id, concepto: item.concepto, pagado_este_mes: false };
+                    extra.aviso = aviso;
+                }
             }
-            return { mensaje: `${tipo === 'gasto' ? 'Gasto' : 'Ingreso'} registrado: ${pesos(valor)} en ${categoria} (${f}).`, datos: { movimiento: { id: nuevo, ...datos }, ...extra } };
+            return { mensaje: `${tipo === 'gasto' ? 'Gasto' : 'Ingreso'} registrado: ${pesos(valor)} en ${categoria} (${f}).${aviso ? ` AVISO: ${aviso}` : ''}`, datos: { movimiento: { id: nuevo, ...datos }, ...extra } };
         }),
     herramienta('editar_movimiento', 'Editar gasto o ingreso',
         'Cambia monto, categoría, concepto o fecha de un gasto o ingreso simple. Los movimientos automáticos o enlazados (aportes, reglas de ahorro, abonos a deudas, transferencias, inversiones) solo se cambian en la app.',
