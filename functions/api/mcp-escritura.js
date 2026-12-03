@@ -2,256 +2,80 @@
 // token que tenga el scope `finanzas.escritura` (cliente de ChatGPT; nunca Gemini).
 //
 // Reglas:
-//   - Solo estas colecciones: transacciones, tareas, proyecto_items, metas, presupuesto,
-//     limites, habitos, recordatorios (lista cerrada también en lib/firestore.js).
+//   - Solo las colecciones de la lista cerrada de lib/firestore.js (COLECCIONES_ESCRIBIBLES).
+//     Nunca: passwords, vault_config, proyecto_credenciales, coach_mensajes, coach_perfil,
+//     coach_memoria (COLECCIONES_PROHIBIDAS), ni ítems de proyecto de tipo contacto, archivo,
+//     enlace o nota, ni el campo `mapa` de los proyectos, ni el KV de archivos.
 //   - Todo se valida aquí (tipos, rangos, longitudes, enums, fechas reales) y los documentos
-//     se crean con los mismos campos y valores por defecto que la app (ver src/lib/hoja.js).
-//   - Antes de editar o borrar se lee el documento: debe existir, ser del tipo esperado y no
-//     estar protegido. Lo protegido (aportes, reglas, abonos a deudas, transferencias,
-//     inversiones, recordatorios del sistema…) se hace desde la app.
-//   - Nunca se lee una colección entera: solo documentos sueltos y consultas por igualdad.
+//     se crean con los mismos campos y valores por defecto que la app, más origen 'mcp' y createdAt.
+//   - Lo que toca varios documentos va en un solo commit atómico (todo o nada) y replica la
+//     cascada de la app (ver mcp-finanzas.js y src/lib/cascadas.js).
+//   - Nunca se lee una colección entera: solo documentos sueltos y consultas con límite.
+//     Máximo MAX_PETICIONES lecturas por llamada (presupuesto del Worker gratuito: 50 subpeticiones).
 //   - Los errores de validación son resultados con isError (ErrorUsuario), no excepciones RPC.
 
-import { crearDoc, actualizarDoc, borrarDoc, leerDoc, consultar, RE_ID } from '../lib/firestore.js';
-import { calcStreak } from '../../src/lib/finanzas.js';
+import { crearDoc, actualizarDoc, borrarDoc, leerDoc, consultar, consultarRango, commit, idAutomatico } from '../lib/firestore.js';
+import { calcStreak, HABIT_EMOJIS } from '../../src/lib/finanzas.js';
 import { REPETIR } from '../../src/lib/proyectos.js';
+import { describirRegla } from '../../src/lib/reglas.js';
+import { HERRAMIENTAS_FINANZAS } from './mcp-finanzas.js';
+import {
+    hoyKey, ahoraISO, sumarDias, pesos, DIAS, ErrorUsuario, falla, MAX, MONTO_MAX, dado, texto, textoOVacio, monto, fecha, fechaOVacia,
+    fechaHora, hora, minutos, entero, decimal, booleano, enumerado, id, diaSemana, dias, leerExistente, resolverPorNombre,
+    obj, P, ESCRIBIR, EDITAR, BORRAR, LEER, herramienta,
+} from '../lib/mcp-comun.js';
 
-const ZONA = 'America/Bogota';
-const hoyKey = () => new Date().toLocaleDateString('en-CA', { timeZone: ZONA });
-const ahoraISO = () => new Date().toISOString();
-const sumarDias = (ymd, n) => { const d = new Date(`${ymd}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
-const sinTilde = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
-const pesos = (v) => `$${Math.round(v).toLocaleString('es-CO')}`;
-const DIAS = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
-
-export class ErrorUsuario extends Error {}
-const falla = (mensaje) => { throw new ErrorUsuario(mensaje); };
-
-// --- Validación ---
-export const MONTO_MAX = 1e12;
-const MAX = { categoria: 60, concepto: 200, texto: 200, titulo: 200, nombre: 120, descripcion: 2000, mensaje: 500, emoji: 16, cuenta: 120 };
-
-const dado = (v) => v !== undefined && v !== null;
-
-function texto(v, campo, max, { requerido = true, multilinea = false } = {}) {
-    if (!dado(v)) { if (requerido) falla(`Falta ${campo}.`); return undefined; }
-    if (typeof v !== 'string') falla(`${campo} debe ser texto.`);
-    const limpio = multilinea ? v.replace(/[\u0000-\u0009\u000B-\u001F\u007F]/g, ' ') : v.replace(/[\u0000-\u001F\u007F]/g, ' ');
-    const s = limpio.trim();
-    if (!s) falla(`${campo} no puede quedar vacío.`);
-    if (s.length > max) falla(`${campo} es demasiado largo (máximo ${max} caracteres).`);
-    return s;
-}
-
-export function monto(v, campo = 'monto') {
-    const n = typeof v === 'string' && /^\d+(\.\d+)?$/.test(v.trim()) ? Number(v) : v;
-    if (typeof n !== 'number' || !Number.isFinite(n)) falla(`${campo} debe ser un número.`);
-    if (!(n > 0)) falla(`${campo} debe ser mayor que 0.`);
-    if (n > MONTO_MAX) falla(`${campo} es demasiado grande.`);
-    return Math.round(n * 100) / 100;
-}
-
-export function fecha(v, campo = 'fecha') {
-    if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v)) falla(`${campo} debe tener el formato AAAA-MM-DD.`);
-    const [y, m, d] = v.split('-').map(Number);
-    const f = new Date(Date.UTC(y, m - 1, d));
-    if (y < 2000 || y > 2100 || f.getUTCFullYear() !== y || f.getUTCMonth() !== m - 1 || f.getUTCDate() !== d) falla(`${campo} no es una fecha real.`);
-    return v;
-}
-// Fecha opcional que se puede quitar con "" (o null).
-const fechaOVacia = (v, campo) => (v === '' || v === null ? null : fecha(v, campo));
-
-function fechaHora(v, campo) {
-    const m = typeof v === 'string' && v.trim().match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2})$/);
-    if (!m) falla(`${campo} debe tener el formato AAAA-MM-DD HH:MM.`);
-    fecha(m[1], campo);
-    if (Number(m[2]) > 23 || Number(m[3]) > 59) falla(`${campo} tiene una hora inválida.`);
-    return `${m[1]}T${m[2]}:${m[3]}`;
-}
-
-function hora(v, campo = 'hora') {
-    const m = typeof v === 'string' && v.trim().match(/^(\d{1,2}):(\d{2})$/);
-    if (!m || Number(m[1]) > 23 || Number(m[2]) > 59) falla(`${campo} debe tener el formato HH:MM (24 horas).`);
-    return `${m[1].padStart(2, '0')}:${m[2]}`;
-}
-
-function entero(v, campo, min, max) {
-    if (typeof v !== 'number' || !Number.isInteger(v) || v < min || v > max) falla(`${campo} debe ser un número entero entre ${min} y ${max}.`);
-    return v;
-}
-
-function booleano(v, campo) {
-    if (typeof v !== 'boolean') falla(`${campo} debe ser true o false.`);
-    return v;
-}
-
-function enumerado(v, campo, opciones) {
-    if (typeof v !== 'string' || !opciones.includes(v)) falla(`${campo} debe ser uno de: ${opciones.join(', ')}.`);
-    return v;
-}
-
-export function id(v, campo = 'id') {
-    if (typeof v !== 'string' || !RE_ID.test(v)) falla(`${campo} inválido: usa el id que devuelven las herramientas de lectura.`);
-    return v;
-}
-
-function dias(v) {
-    if (!Array.isArray(v) || v.length > 7) falla('dias debe ser una lista de días (lunes … domingo).');
-    const out = v.map(x => {
-        const i = DIAS.findIndex(d => sinTilde(d) === sinTilde(x));
-        if (typeof x !== 'string' || i < 0) falla(`Día inválido: ${String(x).slice(0, 20)} (usa lunes … domingo).`);
-        return i;
-    });
-    return [...new Set(out)].sort((a, b) => a - b);
-}
+export { ErrorUsuario, MONTO_MAX, monto, fecha, id };
 
 // --- Acceso a datos del usuario (siempre el uid del token) ---
-const accesoDe = (env, uid) => ({
-    leer: (c, i) => leerDoc(env, uid, c, i),
-    crear: (c, datos) => crearDoc(env, uid, c, datos),
-    actualizar: (c, i, datos) => actualizarDoc(env, uid, c, i, datos),
-    borrar: (c, i) => borrarDoc(env, uid, c, i),
-    consultar: (c, campo, valor, limite) => consultar(env, uid, c, campo, valor, limite),
-});
-
-async function leerExistente(db, coleccion, valorId, que) {
-    const doc = await db.leer(coleccion, id(valorId));
-    if (!doc) falla(`No existe ${que} con ese id.`);
-    return doc;
-}
-
-// --- Movimientos ---
-const CATEGORIAS_SISTEMA = ['pago de deudas', 'ahorro metas', 'aporte inversion'];
-const esCategoriaSistema = (c) => CATEGORIAS_SISTEMA.includes(sinTilde(c));
-
-// Motivo por el que un movimiento no se puede editar ni borrar aquí (o null si es simple).
-export function motivoMovimientoProtegido(t) {
-    const tipo = String(t.tipo || '');
-    if (tipo === 'transferencia') return 'es una transferencia entre cuentas';
-    if (tipo.startsWith('inversion')) return 'es un movimiento de inversión';
-    if (!['gasto', 'ingreso'].includes(tipo)) return 'su tipo no se puede cambiar aquí';
-    if (t.esAhorro || t.metaId) return 'es un aporte a una meta';
-    if (t.esInversion || t.inversionId || t.aporteId || Array.isArray(t.aportes)) return 'es una inversión o un aporte a una inversión';
-    if (t.reglaId) return 'lo creó una regla de ahorro';
-    if (t.origenIngreso) return 'lo apartó una regla de ahorro de un ingreso';
-    if (t.txId) return 'está enlazado a otro movimiento';
-    if (esCategoriaSistema(t.categoria)) return `su categoría (${t.categoria}) la maneja la app`;
-    if (/^abono deuda/i.test(String(t.concepto || '').trim())) return 'es un abono a una deuda';
-    if (tipo === 'ingreso' && Array.isArray(t.reglasProcesadas) && t.reglasProcesadas.length) return 'este ingreso ya activó reglas de ahorro';
-    return null;
-}
-
-async function movimientoSimple(db, valorId, accion) {
-    const t = await leerExistente(db, 'transacciones', valorId, 'un movimiento');
-    let motivo = motivoMovimientoProtegido(t);
-    // Un ingreso con aportes que salieron de él (reglas de ahorro): basta con encontrar uno.
-    if (!motivo && t.tipo === 'ingreso' && (await db.consultar('transacciones', 'origenIngreso', t.id, 1)).length) motivo = 'tiene aportes de ahorro que dependen de él';
-    if (motivo) falla(`No se puede ${accion} este movimiento: ${motivo}. Hazlo desde la app.`);
-    return t;
-}
-
-const categoriaMovimiento = (v) => {
-    const c = texto(v, 'categoria', MAX.categoria);
-    if (esCategoriaSistema(c)) falla(`La categoría "${c}" la maneja la app (abonos a deudas, aportes a metas o inversiones). Hazlo desde la app.`);
-    return c;
+// Cuenta las subpeticiones de lectura: si una operación necesitara más, se detiene antes de escribir.
+export const MAX_PETICIONES = 40;
+const accesoDe = (env, uid) => {
+    let n = 0;
+    const contar = () => {
+        n += 1;
+        if (n > MAX_PETICIONES) falla('Esta operación toca demasiados registros para hacerla de forma segura aquí; no se cambió nada. Hazla desde la app.');
+    };
+    return {
+        leer: (c, i) => { contar(); return leerDoc(env, uid, c, i); },
+        consultar: (c, campo, valor, limite) => { contar(); return consultar(env, uid, c, campo, valor, limite); },
+        rango: (c, campo, desde, hasta, limite) => { contar(); return consultarRango(env, uid, c, campo, desde, hasta, limite); },
+        crear: (c, datos) => { contar(); return crearDoc(env, uid, c, datos); },
+        actualizar: (c, i, datos) => { contar(); return actualizarDoc(env, uid, c, i, datos); },
+        borrar: (c, i) => { contar(); return borrarDoc(env, uid, c, i); },
+        // La escritura final siempre se permite: el límite se aplica a las lecturas previas.
+        commit: (escrituras) => commit(env, uid, escrituras),
+    };
 };
-
-async function resolverPorNombre(db, coleccion, valor, que) {
-    const s = texto(valor, que, MAX.cuenta);
-    if (RE_ID.test(s)) { const doc = await db.leer(coleccion, s); if (doc) return doc; }
-    const [doc] = await db.consultar(coleccion, 'nombre', s, 1);
-    if (!doc) falla(`No existe ${que === 'cuenta' ? 'la cuenta' : 'el proyecto'} "${s}". Usa una herramienta de lectura para ver los nombres exactos.`);
-    return doc;
-}
-
-const resumenMovimiento = (t) => ({ id: t.id, tipo: t.tipo, monto: t.monto, categoria: t.categoria, concepto: t.concepto, fecha: t.fecha, cuentaId: t.cuentaId ?? null, ...(t.presupuestoId ? { presupuestoId: t.presupuestoId } : {}) });
 
 // --- Recordatorios ---
 const esSistema = (r) => !!r.sistema || String(r.id || '').startsWith('sistema-');
 
-// --- Esquemas (solo los ve ChatGPT: aquí sí se usan required y additionalProperties) ---
-const obj = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
-const P = {
-    id: (que) => ({ type: 'string', description: `Id ${que} (lo devuelven las herramientas de lectura).` }),
-    fecha: (d) => ({ type: 'string', description: `${d} AAAA-MM-DD.` }),
-};
-const ESCRIBIR = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
-const BORRAR = { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false };
+// --- Proyectos ---
+// Colores de proyectos y bloques de rutina (Rutina.jsx: RUTINA_COLORS) y de hábitos (Habitos.jsx: HABIT_COLORS).
+const COLORES_RUTINA = ['amarillo', 'verde', 'azul', 'morado', 'rosa', 'naranja', 'gris'];
+const COLORES_HABITO = ['indigo', 'cyan', 'emerald', 'amber', 'violet', 'rose'];
+// Ítems de proyecto que se pueden tocar desde aquí. Contactos, archivos, enlaces y notas: nunca.
+const ITEMS_PERMITIDOS = ['tarea', 'avance', 'meta'];
+const NOMBRE_ITEM = { tarea: 'una tarea', avance: 'un avance', meta: 'una meta de proyecto' };
+async function leerItem(db, valorId, tipo) {
+    const it = await leerExistente(db, 'proyecto_items', valorId, NOMBRE_ITEM[tipo]);
+    if (it.tipo !== tipo) {
+        if (!ITEMS_PERMITIDOS.includes(it.tipo)) falla('Ese elemento del proyecto no se puede ver ni cambiar desde aquí (solo tareas, avances y metas).');
+        falla(`Ese elemento del proyecto no es ${NOMBRE_ITEM[tipo]}: es ${NOMBRE_ITEM[it.tipo]}.`);
+    }
+    return it;
+}
+async function proyectoActivo(db, valor) {
+    const p = await resolverPorNombre(db, 'proyectos', valor, 'proyecto');
+    if (p.estado === 'archivado') falla(`El proyecto "${p.nombre}" está archivado. Reactívalo con actualizar_proyecto (estado: activo).`);
+    return p;
+}
 
-const herramienta = (name, title, description, inputSchema, annotations, run) => ({ name, title, description, inputSchema, annotations, run });
+// Plazo de una meta según su fecha objetivo (Metas.jsx: plazoDesdeFecha).
+const plazoDesdeFecha = (fo) => { const meses = Math.max((Date.parse(`${fo}T12:00:00Z`) - Date.parse(`${hoyKey()}T12:00:00Z`)) / 86400000, 0) / 30; return meses < 12 ? 'corto' : meses < 60 ? 'mediano' : 'largo'; };
 
-export const HERRAMIENTAS_ESCRITURA = [
-    // --- Movimientos ---
-    herramienta('registrar_movimiento', 'Registrar gasto o ingreso',
-        'Registra un gasto o un ingreso simple en pesos colombianos (COP). Si es el pago de un ítem del presupuesto, pasa presupuesto_id. No sirve para abonos a deudas, aportes a metas o inversiones, ni transferencias (eso se hace desde la app).',
-        obj({
-            tipo: { type: 'string', enum: ['gasto', 'ingreso'] },
-            monto: { type: 'number', description: 'Monto en COP, mayor que 0.' },
-            categoria: { type: 'string', description: 'Categoría, p. ej. Mercado, Transporte, Salario.' },
-            concepto: { type: 'string', description: 'Descripción corta. Por defecto, la categoría.' },
-            fecha: P.fecha('Fecha del movimiento; por defecto hoy (hora de Colombia).'),
-            cuenta: { type: 'string', description: 'Id o nombre exacto de la cuenta (opcional).' },
-            presupuesto_id: { type: 'string', description: 'Id del ítem del presupuesto que se paga (solo gastos).' },
-        }, ['tipo', 'monto', 'categoria']), ESCRIBIR,
-        async (db, a) => {
-            const tipo = enumerado(a.tipo, 'tipo', ['gasto', 'ingreso']);
-            const valor = monto(a.monto);
-            const categoria = categoriaMovimiento(a.categoria);
-            const concepto = dado(a.concepto) && a.concepto !== '' ? texto(a.concepto, 'concepto', MAX.concepto) : categoria;
-            const f = dado(a.fecha) ? fecha(a.fecha) : hoyKey();
-            const cuenta = dado(a.cuenta) && a.cuenta !== '' ? await resolverPorNombre(db, 'cuentas', a.cuenta, 'cuenta') : null;
-            let item = null;
-            if (dado(a.presupuesto_id)) {
-                if (tipo !== 'gasto') falla('presupuesto_id solo aplica a gastos.');
-                item = await leerExistente(db, 'presupuesto', a.presupuesto_id, 'un ítem del presupuesto');
-            }
-            // Como la app: un ítem por abonos enlaza el gasto (presupuestoId); uno normal se marca pagado este mes.
-            const datos = { tipo, monto: valor, concepto, categoria, fecha: f, cuentaId: cuenta ? cuenta.id : null, ...(item?.porAbonos ? { presupuestoId: item.id } : {}), origen: 'mcp', createdAt: ahoraISO() };
-            const nuevo = await db.crear('transacciones', datos);
-            const extra = {};
-            let aviso = '';
-            if (item && !item.porAbonos) {
-                // El movimiento ya quedó guardado: si esta segunda escritura falla no se devuelve error (el asistente reintentaría y duplicaría el gasto).
-                try {
-                    await db.actualizar('presupuesto', item.id, { lastPaid: hoyKey().slice(0, 7) });
-                    extra.presupuesto = { id: item.id, concepto: item.concepto, pagado_este_mes: true };
-                } catch {
-                    aviso = 'El gasto quedó registrado, pero no se pudo marcar el ítem del presupuesto como pagado este mes; no lo registres de nuevo. Márcalo con actualizar_item_presupuesto.';
-                    extra.presupuesto = { id: item.id, concepto: item.concepto, pagado_este_mes: false };
-                    extra.aviso = aviso;
-                }
-            }
-            return { mensaje: `${tipo === 'gasto' ? 'Gasto' : 'Ingreso'} registrado: ${pesos(valor)} en ${categoria} (${f}).${aviso ? ` AVISO: ${aviso}` : ''}`, datos: { movimiento: { id: nuevo, ...datos }, ...extra } };
-        }),
-    herramienta('editar_movimiento', 'Editar gasto o ingreso',
-        'Cambia monto, categoría, concepto o fecha de un gasto o ingreso simple. Los movimientos automáticos o enlazados (aportes, reglas de ahorro, abonos a deudas, transferencias, inversiones) solo se cambian en la app.',
-        obj({
-            id: P.id('del movimiento'),
-            monto: { type: 'number', description: 'Nuevo monto en COP.' },
-            categoria: { type: 'string' },
-            concepto: { type: 'string' },
-            fecha: P.fecha('Nueva fecha'),
-        }, ['id']), { ...ESCRIBIR, idempotentHint: true },
-        async (db, a) => {
-            const t = await movimientoSimple(db, a.id, 'editar');
-            const cambios = {};
-            if (dado(a.monto)) cambios.monto = monto(a.monto);
-            if (dado(a.categoria)) cambios.categoria = categoriaMovimiento(a.categoria);
-            if (dado(a.concepto)) cambios.concepto = texto(a.concepto, 'concepto', MAX.concepto);
-            if (dado(a.fecha)) cambios.fecha = fecha(a.fecha);
-            if (!Object.keys(cambios).length) falla('No indicaste ningún cambio (monto, categoria, concepto o fecha).');
-            const doc = await db.actualizar('transacciones', t.id, cambios);
-            return { mensaje: 'Movimiento actualizado.', datos: { movimiento: resumenMovimiento(doc) } };
-        }),
-    herramienta('borrar_movimiento', 'Borrar gasto o ingreso',
-        'Borra un gasto o ingreso simple. Los movimientos automáticos o enlazados solo se borran desde la app.',
-        obj({ id: P.id('del movimiento') }, ['id']), BORRAR,
-        async (db, a) => {
-            const t = await movimientoSimple(db, a.id, 'borrar');
-            await db.borrar('transacciones', t.id);
-            return { mensaje: `Movimiento borrado: ${pesos(Number(t.monto) || 0)} en ${t.categoria || 'sin categoría'} (${t.fecha || 'sin fecha'}).`, datos: { borrado: resumenMovimiento(t) } };
-        }),
-
+const HERRAMIENTAS_GENERALES = [
     // --- Tareas rápidas ---
     herramienta('crear_tarea_rapida', 'Anotar tarea rápida',
         'Anota una tarea rápida (algo pequeño que no se puede olvidar: comprar pañales, llamar al banco…).',
@@ -264,7 +88,7 @@ export const HERRAMIENTAS_ESCRITURA = [
         }),
     herramienta('actualizar_tarea_rapida', 'Actualizar tarea rápida',
         'Cambia el texto de una tarea rápida o la marca como hecha / pendiente.',
-        obj({ id: P.id('de la tarea'), texto: { type: 'string' }, hecha: { type: 'boolean' } }, ['id']), { ...ESCRIBIR, idempotentHint: true },
+        obj({ id: P.id('de la tarea'), texto: { type: 'string' }, hecha: { type: 'boolean' } }, ['id']), EDITAR,
         async (db, a) => {
             const t = await leerExistente(db, 'tareas', a.id, 'una tarea rápida');
             const cambios = {};
@@ -280,6 +104,41 @@ export const HERRAMIENTAS_ESCRITURA = [
             const t = await leerExistente(db, 'tareas', a.id, 'una tarea rápida');
             await db.borrar('tareas', t.id);
             return { mensaje: `Tarea borrada: ${t.texto || ''}`, datos: { borrado: { id: t.id, texto: t.texto || '' } } };
+        }),
+
+    // --- Proyectos (Proyectos.jsx). Nunca el mapa, credenciales, contactos, archivos, enlaces ni notas. ---
+    herramienta('crear_proyecto', 'Crear proyecto',
+        `Crea un proyecto activo. Colores: ${COLORES_RUTINA.join(', ')}.`,
+        obj({ nombre: { type: 'string' }, emoji: { type: 'string', description: 'Por defecto 💼.' }, color: { type: 'string', enum: COLORES_RUTINA, description: 'Por defecto azul.' }, descripcion: { type: 'string' } }, ['nombre']), ESCRIBIR,
+        async (db, a) => {
+            const nombre = texto(a.nombre, 'nombre', MAX.nombre);
+            if ((await db.consultar('proyectos', 'nombre', nombre, 1)).length) falla(`Ya existe un proyecto llamado "${nombre}". Usa otro nombre (los nombres sirven para identificarlo).`);
+            const datos = {
+                nombre, emoji: dado(a.emoji) && a.emoji !== '' ? texto(a.emoji, 'emoji', MAX.emoji) : '💼',
+                color: dado(a.color) ? enumerado(a.color, 'color', COLORES_RUTINA) : 'azul',
+                descripcion: dado(a.descripcion) ? textoOVacio(a.descripcion, 'descripcion', MAX.descripcion, { multilinea: true }) : '',
+                estado: 'activo', origen: 'mcp', createdAt: ahoraISO(),
+            };
+            const nuevo = await db.crear('proyectos', datos);
+            return { mensaje: `Proyecto creado: ${nombre}`, datos: { proyecto: { id: nuevo, ...datos } } };
+        }),
+    herramienta('actualizar_proyecto', 'Actualizar proyecto',
+        'Cambia nombre, emoji, color o descripción de un proyecto, o lo archiva / reactiva (estado).',
+        obj({ id: P.id('del proyecto'), nombre: { type: 'string' }, emoji: { type: 'string' }, color: { type: 'string', enum: COLORES_RUTINA }, descripcion: { type: 'string', description: '"" la deja vacía.' }, estado: { type: 'string', enum: ['activo', 'archivado'] } }, ['id']), EDITAR,
+        async (db, a) => {
+            const p = await leerExistente(db, 'proyectos', a.id, 'un proyecto');
+            const cambios = {};
+            if (dado(a.nombre)) {
+                cambios.nombre = texto(a.nombre, 'nombre', MAX.nombre);
+                if (cambios.nombre !== p.nombre && (await db.consultar('proyectos', 'nombre', cambios.nombre, 2)).some(x => x.id !== p.id)) falla(`Ya existe un proyecto llamado "${cambios.nombre}".`);
+            }
+            if (dado(a.emoji)) cambios.emoji = texto(a.emoji, 'emoji', MAX.emoji);
+            if (dado(a.color)) cambios.color = enumerado(a.color, 'color', COLORES_RUTINA);
+            if (a.descripcion !== undefined) cambios.descripcion = textoOVacio(a.descripcion, 'descripcion', MAX.descripcion, { multilinea: true });
+            if (dado(a.estado)) cambios.estado = enumerado(a.estado, 'estado', ['activo', 'archivado']);
+            if (!Object.keys(cambios).length) falla('No indicaste ningún cambio.');
+            const doc = await db.actualizar('proyectos', p.id, cambios);
+            return { mensaje: cambios.estado === 'archivado' ? 'Proyecto archivado.' : 'Proyecto actualizado.', datos: { proyecto: { id: doc.id, nombre: doc.nombre ?? null, emoji: doc.emoji ?? null, color: doc.color ?? null, descripcion: doc.descripcion ?? '', estado: doc.estado || 'activo' } } };
         }),
 
     // --- Tareas de proyectos ---
@@ -304,8 +163,7 @@ export const HERRAMIENTAS_ESCRITURA = [
                 repetir: dado(a.repetir) && a.repetir !== '' ? enumerado(a.repetir, 'repetir', Object.keys(REPETIR)) : null,
                 recordatorio: dado(a.recordatorio) && a.recordatorio !== '' ? fechaHora(a.recordatorio, 'recordatorio') : null,
             };
-            const p = await resolverPorNombre(db, 'proyectos', a.proyecto, 'proyecto');
-            if (p.estado === 'archivado') falla(`El proyecto "${p.nombre}" está archivado. Reactívalo desde la app.`);
+            const p = await proyectoActivo(db, a.proyecto);
             const ahora = ahoraISO();
             const datos = { proyectoId: p.id, ...datosBase, movedAt: ahora, origen: 'mcp', createdAt: ahora };
             const nuevo = await db.crear('proyecto_items', datos);
@@ -323,10 +181,10 @@ export const HERRAMIENTAS_ESCRITURA = [
             repetir: { type: 'string', enum: [...Object.keys(REPETIR), ''] },
             recordatorio: { type: 'string', description: 'AAAA-MM-DD HH:MM, o "" para quitarlo.' },
             descripcion: { type: 'string', description: 'Máximo 2000 caracteres; "" la deja vacía.' },
-        }, ['id']), { ...ESCRIBIR, idempotentHint: true },
+        }, ['id']), EDITAR,
         async (db, a) => {
             const t = await leerExistente(db, 'proyecto_items', a.id, 'una tarea de proyecto');
-            if (t.tipo !== 'tarea') falla('Ese elemento del proyecto no es una tarea: solo se pueden cambiar tareas desde aquí.');
+            if (t.tipo !== 'tarea') falla('Ese elemento del proyecto no es una tarea: solo se pueden cambiar tareas con esta herramienta.');
             const cambios = {};
             if (dado(a.titulo)) cambios.titulo = texto(a.titulo, 'titulo', MAX.titulo);
             if (dado(a.estado)) { cambios.estado = enumerado(a.estado, 'estado', ['pendiente', 'en_curso', 'hecha']); cambios.movedAt = ahoraISO(); }
@@ -335,23 +193,82 @@ export const HERRAMIENTAS_ESCRITURA = [
             if (a.la_hago_el !== undefined) cambios.planeada = fechaOVacia(a.la_hago_el, 'la_hago_el');
             if (a.repetir !== undefined) cambios.repetir = a.repetir === '' || a.repetir === null ? null : enumerado(a.repetir, 'repetir', Object.keys(REPETIR));
             if (a.recordatorio !== undefined) cambios.recordatorio = a.recordatorio === '' || a.recordatorio === null ? null : fechaHora(a.recordatorio, 'recordatorio');
-            if (a.descripcion !== undefined) cambios.descripcion = a.descripcion === '' || a.descripcion === null ? '' : texto(a.descripcion, 'descripcion', MAX.descripcion, { multilinea: true });
+            if (a.descripcion !== undefined) cambios.descripcion = textoOVacio(a.descripcion, 'descripcion', MAX.descripcion, { multilinea: true });
             if (!Object.keys(cambios).length) falla('No indicaste ningún cambio.');
             const doc = await db.actualizar('proyecto_items', t.id, cambios);
             return { mensaje: cambios.estado === 'hecha' ? 'Tarea marcada como hecha.' : 'Tarea actualizada.', datos: { tarea: { id: doc.id, proyectoId: doc.proyectoId, titulo: doc.titulo, estado: doc.estado, prioridad: doc.prioridad, vence: doc.vence ?? null, la_hago_el: doc.planeada ?? null, repetir: doc.repetir ?? null, recordatorio: doc.recordatorio ?? null } } };
         }),
-    herramienta('borrar_tarea_proyecto', 'Borrar tarea de proyecto', 'Borra una tarea de un proyecto (solo tareas; avances, notas, metas, contactos, archivos y enlaces se manejan en la app).',
+    herramienta('borrar_tarea_proyecto', 'Borrar tarea de proyecto', 'Borra una tarea de un proyecto (solo tareas; avances y metas tienen sus herramientas).',
         obj({ id: P.id('de la tarea') }, ['id']), BORRAR,
         async (db, a) => {
             const t = await leerExistente(db, 'proyecto_items', a.id, 'una tarea de proyecto');
-            if (t.tipo !== 'tarea') falla('Ese elemento del proyecto no es una tarea: solo se pueden borrar tareas desde aquí.');
+            if (t.tipo !== 'tarea') falla('Ese elemento del proyecto no es una tarea: solo se pueden borrar tareas con esta herramienta.');
             await db.borrar('proyecto_items', t.id);
             return { mensaje: `Tarea borrada: ${t.titulo || ''}`, datos: { borrado: { id: t.id, titulo: t.titulo || '' } } };
         }),
 
+    // --- Avances y metas de proyectos (Proyectos.jsx: addItem) ---
+    herramienta('crear_avance_proyecto', 'Anotar avance de proyecto', 'Anota un avance (lo que se logró) en un proyecto activo.',
+        obj({ proyecto: { type: 'string', description: 'Id o nombre exacto del proyecto.' }, texto: { type: 'string', description: 'Máximo 2000 caracteres.' }, fecha: P.fecha('Por defecto hoy:') }, ['proyecto', 'texto']), ESCRIBIR,
+        async (db, a) => {
+            const t = texto(a.texto, 'texto', MAX.descripcion, { multilinea: true });
+            const f = dado(a.fecha) ? fecha(a.fecha) : hoyKey();
+            const p = await proyectoActivo(db, a.proyecto);
+            const datos = { proyectoId: p.id, tipo: 'avance', texto: t, fecha: f, origen: 'mcp', createdAt: ahoraISO() };
+            const nuevo = await db.crear('proyecto_items', datos);
+            return { mensaje: `Avance anotado en ${p.nombre}.`, datos: { avance: { id: nuevo, proyecto: p.nombre, ...datos } } };
+        }),
+    herramienta('actualizar_avance_proyecto', 'Actualizar avance de proyecto', 'Cambia el texto o la fecha de un avance de proyecto.',
+        obj({ id: P.id('del avance'), texto: { type: 'string' }, fecha: P.fecha('Nueva fecha') }, ['id']), EDITAR,
+        async (db, a) => {
+            const it = await leerItem(db, a.id, 'avance');
+            const cambios = {};
+            if (dado(a.texto)) cambios.texto = texto(a.texto, 'texto', MAX.descripcion, { multilinea: true });
+            if (dado(a.fecha)) cambios.fecha = fecha(a.fecha);
+            if (!Object.keys(cambios).length) falla('No indicaste ningún cambio.');
+            const doc = await db.actualizar('proyecto_items', it.id, cambios);
+            return { mensaje: 'Avance actualizado.', datos: { avance: { id: doc.id, proyectoId: doc.proyectoId, texto: doc.texto, fecha: doc.fecha ?? null } } };
+        }),
+    herramienta('borrar_avance_proyecto', 'Borrar avance de proyecto', 'Borra un avance de un proyecto.',
+        obj({ id: P.id('del avance') }, ['id']), BORRAR,
+        async (db, a) => {
+            const it = await leerItem(db, a.id, 'avance');
+            await db.borrar('proyecto_items', it.id);
+            return { mensaje: 'Avance borrado.', datos: { borrado: { id: it.id, texto: it.texto ?? '' } } };
+        }),
+    herramienta('crear_meta_proyecto', 'Crear meta de proyecto', 'Crea una meta (hito) en un proyecto activo, con fecha límite opcional.',
+        obj({ proyecto: { type: 'string', description: 'Id o nombre exacto del proyecto.' }, titulo: { type: 'string' }, fecha_limite: P.fecha('Fecha límite') }, ['proyecto', 'titulo']), ESCRIBIR,
+        async (db, a) => {
+            const titulo = texto(a.titulo, 'titulo', MAX.titulo);
+            const fl = dado(a.fecha_limite) ? fechaOVacia(a.fecha_limite, 'fecha_limite') : null;
+            const p = await proyectoActivo(db, a.proyecto);
+            const datos = { proyectoId: p.id, tipo: 'meta', titulo, fechaLimite: fl, completada: false, origen: 'mcp', createdAt: ahoraISO() };
+            const nuevo = await db.crear('proyecto_items', datos);
+            return { mensaje: `Meta creada en ${p.nombre}: ${titulo}`, datos: { meta: { id: nuevo, proyecto: p.nombre, ...datos } } };
+        }),
+    herramienta('actualizar_meta_proyecto', 'Actualizar meta de proyecto', 'Cambia el título o la fecha límite ("" la quita) de una meta de proyecto, o la marca completada.',
+        obj({ id: P.id('de la meta del proyecto'), titulo: { type: 'string' }, fecha_limite: { type: 'string', description: 'AAAA-MM-DD o "".' }, completada: { type: 'boolean' } }, ['id']), EDITAR,
+        async (db, a) => {
+            const it = await leerItem(db, a.id, 'meta');
+            const cambios = {};
+            if (dado(a.titulo)) cambios.titulo = texto(a.titulo, 'titulo', MAX.titulo);
+            if (a.fecha_limite !== undefined) cambios.fechaLimite = fechaOVacia(a.fecha_limite, 'fecha_limite');
+            if (dado(a.completada)) cambios.completada = booleano(a.completada, 'completada');
+            if (!Object.keys(cambios).length) falla('No indicaste ningún cambio.');
+            const doc = await db.actualizar('proyecto_items', it.id, cambios);
+            return { mensaje: 'Meta del proyecto actualizada.', datos: { meta: { id: doc.id, proyectoId: doc.proyectoId, titulo: doc.titulo, fecha_limite: doc.fechaLimite ?? null, completada: !!doc.completada } } };
+        }),
+    herramienta('borrar_meta_proyecto', 'Borrar meta de proyecto', 'Borra una meta (hito) de un proyecto.',
+        obj({ id: P.id('de la meta del proyecto') }, ['id']), BORRAR,
+        async (db, a) => {
+            const it = await leerItem(db, a.id, 'meta');
+            await db.borrar('proyecto_items', it.id);
+            return { mensaje: `Meta del proyecto borrada: ${it.titulo || ''}`, datos: { borrado: { id: it.id, titulo: it.titulo ?? '' } } };
+        }),
+
     // --- Metas ---
     herramienta('crear_meta', 'Crear meta',
-        'Crea una meta. Financiera: necesita monto_objetivo (COP) y opcionalmente fecha_objetivo. Personal: sin monto; plazo corto, mediano o largo. Los aportes a metas se hacen desde la app.',
+        'Crea una meta. Financiera: necesita monto_objetivo (COP) y opcionalmente fecha_objetivo. Personal: sin monto; plazo corto, mediano o largo. Para ahorrar en ella usa aportar_meta.',
         obj({
             nombre: { type: 'string', description: 'Máximo 120 caracteres.' },
             tipo: { type: 'string', enum: ['financiera', 'personal'] },
@@ -371,20 +288,20 @@ export const HERRAMIENTAS_ESCRITURA = [
                 const objetivo = monto(a.monto_objetivo, 'monto_objetivo');
                 const fo = dado(a.fecha_objetivo) && a.fecha_objetivo !== '' ? fecha(a.fecha_objetivo, 'fecha_objetivo') : null;
                 if (fo && fo < hoyKey()) falla('fecha_objetivo no puede estar en el pasado.');
-                // Plazo derivado de la fecha, como en la app (< 1 año corto, < 5 años mediano).
-                let plazo = plazoDado || 'mediano';
-                if (fo) { const meses = Math.max((Date.parse(`${fo}T12:00:00Z`) - Date.parse(`${hoyKey()}T12:00:00Z`)) / 86400000, 0) / 30; plazo = meses < 12 ? 'corto' : meses < 60 ? 'mediano' : 'largo'; }
-                datos = { nombre, plazo, tipo: 'financiera', montoObjetivo: objetivo, ahorroActual: 0, fechaObjetivo: fo, frecuencia: 'mensual', aportes: [], completada: false, checklist: [], metaFinancieraId: null, origen: 'mcp', createdAt: ahoraISO() };
+                datos = { nombre, plazo: fo ? plazoDesdeFecha(fo) : plazoDado || 'mediano', tipo: 'financiera', montoObjetivo: objetivo, ahorroActual: 0, fechaObjetivo: fo, frecuencia: 'mensual', aportes: [], completada: false, checklist: [], metaFinancieraId: null, origen: 'mcp', createdAt: ahoraISO() };
             }
             const nuevo = await db.crear('metas', datos);
             return { mensaje: `Meta creada: ${nombre}`, datos: { meta: { id: nuevo, ...datos } } };
         }),
     herramienta('actualizar_meta', 'Actualizar meta',
-        'Cambia el nombre de una meta, la marca completada o no, agrega un paso o marca un paso como hecho (indice desde 0, como lo muestra la herramienta metas). El ahorro y los aportes solo se cambian desde la app.',
+        'Cambia nombre, objetivo, fecha objetivo y frecuencia de una meta financiera, la marca completada o no, agrega un paso o marca un paso como hecho (indice desde 0, como lo muestra la herramienta metas). El ahorro se cambia con aportar_meta y quitar_aporte_meta.',
         obj({
             id: P.id('de la meta'),
             nombre: { type: 'string' },
             completada: { type: 'boolean' },
+            monto_objetivo: { type: 'number', description: 'Solo financieras, COP.' },
+            fecha_objetivo: { type: 'string', description: 'Solo financieras: AAAA-MM-DD, o "" para quitarla.' },
+            frecuencia: { type: 'string', enum: ['mensual', 'quincenal'], description: 'Solo financieras.' },
             agregar_paso: { type: 'string', description: 'Texto del paso nuevo (máximo 200 caracteres).' },
             marcar_paso: { type: 'object', properties: { indice: { type: 'integer' }, hecho: { type: 'boolean' } }, required: ['indice', 'hecho'], additionalProperties: false },
         }, ['id']), ESCRIBIR,
@@ -393,6 +310,17 @@ export const HERRAMIENTAS_ESCRITURA = [
             const cambios = {};
             if (dado(a.nombre)) cambios.nombre = texto(a.nombre, 'nombre', MAX.nombre);
             if (dado(a.completada)) cambios.completada = booleano(a.completada, 'completada');
+            const plan = ['monto_objetivo', 'fecha_objetivo', 'frecuencia'].filter(k => a[k] !== undefined);
+            if (plan.length && m.tipo === 'personal') falla('Las metas personales no llevan objetivo, fecha objetivo ni frecuencia.');
+            if (dado(a.monto_objetivo)) cambios.montoObjetivo = monto(a.monto_objetivo, 'monto_objetivo');
+            if (a.fecha_objetivo !== undefined) {
+                const fo = fechaOVacia(a.fecha_objetivo, 'fecha_objetivo');
+                if (fo && fo < hoyKey()) falla('fecha_objetivo no puede estar en el pasado.');
+                cambios.fechaObjetivo = fo;
+                // Metas.jsx: editarPlanMeta (plazo derivado; ancla createdAt y aportes si faltan).
+                if (fo) Object.assign(cambios, { plazo: plazoDesdeFecha(fo), ...(m.createdAt ? {} : { createdAt: ahoraISO() }), ...(m.aportes ? {} : { aportes: [] }) });
+            }
+            if (dado(a.frecuencia)) cambios.frecuencia = enumerado(a.frecuencia, 'frecuencia', ['mensual', 'quincenal']);
             const pasos = Array.isArray(m.checklist) ? m.checklist.map(p => ({ ...p })) : [];
             let tocaPasos = false;
             if (dado(a.marcar_paso)) {
@@ -412,7 +340,7 @@ export const HERRAMIENTAS_ESCRITURA = [
             if (!Object.keys(cambios).length) falla('No indicaste ningún cambio.');
             const doc = await db.actualizar('metas', m.id, cambios);
             const lista = Array.isArray(doc.checklist) ? doc.checklist : [];
-            return { mensaje: 'Meta actualizada.', datos: { meta: { id: doc.id, nombre: doc.nombre, tipo: doc.tipo === 'personal' ? 'personal' : 'financiera', completada: !!doc.completada, pasos: lista.map((p, i) => ({ indice: i, texto: p.texto, hecho: !!p.completado })) } } };
+            return { mensaje: 'Meta actualizada.', datos: { meta: { id: doc.id, nombre: doc.nombre, tipo: doc.tipo === 'personal' ? 'personal' : 'financiera', completada: !!doc.completada, ...(doc.tipo === 'personal' ? {} : { objetivo: Number(doc.montoObjetivo) || 0, fecha_objetivo: doc.fechaObjetivo ?? null, frecuencia: doc.frecuencia ?? null }), pasos: lista.map((p, i) => ({ indice: i, texto: p.texto, hecho: !!p.completado })) } } };
         }),
 
     // --- Presupuesto y topes ---
@@ -449,7 +377,7 @@ export const HERRAMIENTAS_ESCRITURA = [
             por_abonos: { type: 'boolean' },
             dia_pago: { type: 'integer', description: '1 a 31, o 0 para quitarlo.' },
             pagado_este_mes: { type: 'boolean' },
-        }, ['id']), { ...ESCRIBIR, idempotentHint: true },
+        }, ['id']), EDITAR,
         async (db, a) => {
             const p = await leerExistente(db, 'presupuesto', a.id, 'un ítem del presupuesto');
             const cambios = {};
@@ -473,7 +401,7 @@ export const HERRAMIENTAS_ESCRITURA = [
         }),
     herramienta('fijar_tope', 'Fijar tope de gasto',
         'Fija el tope de gasto mensual de una categoría (lo crea o lo actualiza).',
-        obj({ categoria: { type: 'string' }, limite: { type: 'number', description: 'Tope mensual en COP, mayor que 0.' } }, ['categoria', 'limite']), { ...ESCRIBIR, idempotentHint: true },
+        obj({ categoria: { type: 'string' }, limite: { type: 'number', description: 'Tope mensual en COP, mayor que 0.' } }, ['categoria', 'limite']), EDITAR,
         async (db, a) => {
             const categoria = texto(a.categoria, 'categoria', MAX.categoria);
             const limite = monto(a.limite, 'limite');
@@ -486,11 +414,18 @@ export const HERRAMIENTAS_ESCRITURA = [
             const nuevo = await db.crear('limites', datos);
             return { mensaje: `Tope de ${categoria} fijado en ${pesos(limite)}.`, datos: { tope: { id: nuevo, categoria, limite, creado: true } } };
         }),
+    herramienta('borrar_tope', 'Borrar tope de gasto', 'Quita el tope de gasto mensual de una categoría (id de topes_de_gasto).',
+        obj({ id: P.id('del tope') }, ['id']), BORRAR,
+        async (db, a) => {
+            const l = await leerExistente(db, 'limites', a.id, 'un tope de gasto');
+            await db.borrar('limites', l.id);
+            return { mensaje: `Tope de ${l.categoria || ''} quitado.`, datos: { borrado: { id: l.id, categoria: l.categoria ?? null, limite: l.limite ?? null } } };
+        }),
 
-    // --- Hábitos ---
+    // --- Hábitos (Habitos.jsx) ---
     herramienta('marcar_habito', 'Marcar hábito',
         'Marca (o desmarca) un hábito como hecho en una fecha. Por defecto hoy (hora de Colombia); se admiten fechas del último año.',
-        obj({ id: P.id('del hábito'), hecho: { type: 'boolean' }, fecha: P.fecha('Día (por defecto hoy):') }, ['id', 'hecho']), { ...ESCRIBIR, idempotentHint: true },
+        obj({ id: P.id('del hábito'), hecho: { type: 'boolean' }, fecha: P.fecha('Día (por defecto hoy):') }, ['id', 'hecho']), EDITAR,
         async (db, a) => {
             const hecho = booleano(a.hecho, 'hecho');
             const hoy = hoyKey();
@@ -503,6 +438,170 @@ export const HERRAMIENTAS_ESCRITURA = [
             const historial = Array.from(set);
             await db.actualizar('habitos', h.id, { historial });
             return { mensaje: `${h.nombre || 'Hábito'}: ${hecho ? 'hecho' : 'no hecho'} el ${f}.`, datos: { habito: { id: h.id, nombre: h.nombre || '', fecha: f, hecho, racha_dias: calcStreak(historial) } } };
+        }),
+    herramienta('crear_habito', 'Crear hábito', `Crea un hábito para marcar cada día. Colores: ${COLORES_HABITO.join(', ')}.`,
+        obj({ nombre: { type: 'string' }, emoji: { type: 'string', description: `Por defecto ${HABIT_EMOJIS[0]}.` }, color: { type: 'string', enum: COLORES_HABITO, description: 'Por defecto indigo.' } }, ['nombre']), ESCRIBIR,
+        async (db, a) => {
+            const datos = {
+                nombre: texto(a.nombre, 'nombre', MAX.nombre), emoji: dado(a.emoji) && a.emoji !== '' ? texto(a.emoji, 'emoji', MAX.emoji) : HABIT_EMOJIS[0],
+                color: dado(a.color) ? enumerado(a.color, 'color', COLORES_HABITO) : 'indigo', historial: [], origen: 'mcp', createdAt: ahoraISO(),
+            };
+            const nuevo = await db.crear('habitos', datos);
+            return { mensaje: `Hábito creado: ${datos.nombre}`, datos: { habito: { id: nuevo, ...datos } } };
+        }),
+    herramienta('actualizar_habito', 'Actualizar hábito', 'Cambia nombre, emoji o color de un hábito (para marcarlo usa marcar_habito).',
+        obj({ id: P.id('del hábito'), nombre: { type: 'string' }, emoji: { type: 'string' }, color: { type: 'string', enum: COLORES_HABITO } }, ['id']), EDITAR,
+        async (db, a) => {
+            const h = await leerExistente(db, 'habitos', a.id, 'un hábito');
+            const cambios = {};
+            if (dado(a.nombre)) cambios.nombre = texto(a.nombre, 'nombre', MAX.nombre);
+            if (dado(a.emoji)) cambios.emoji = texto(a.emoji, 'emoji', MAX.emoji);
+            if (dado(a.color)) cambios.color = enumerado(a.color, 'color', COLORES_HABITO);
+            if (!Object.keys(cambios).length) falla('No indicaste ningún cambio.');
+            const doc = await db.actualizar('habitos', h.id, cambios);
+            return { mensaje: 'Hábito actualizado.', datos: { habito: { id: doc.id, nombre: doc.nombre, emoji: doc.emoji ?? null, color: doc.color ?? null } } };
+        }),
+    herramienta('borrar_habito', 'Borrar hábito', 'Borra un hábito y su historial. Como en la app, los recordatorios ligados a él se conservan.',
+        obj({ id: P.id('del hábito') }, ['id']), BORRAR,
+        async (db, a) => {
+            const h = await leerExistente(db, 'habitos', a.id, 'un hábito');
+            await db.borrar('habitos', h.id);
+            return { mensaje: `Hábito borrado: ${h.nombre || ''}`, datos: { borrado: { id: h.id, nombre: h.nombre ?? null } } };
+        }),
+
+    // --- Rutina semanal (Rutina.jsx) ---
+    herramienta('crear_bloque_rutina', 'Crear bloque de rutina',
+        `Agrega una actividad a la rutina semanal: un bloque por cada día indicado (todos o ninguno). Colores: ${COLORES_RUTINA.join(', ')}.`,
+        obj({
+            titulo: { type: 'string' }, dias: { type: 'array', items: { type: 'string', enum: DIAS }, description: 'Días en que se repite (al menos uno).' },
+            desde: { type: 'string', description: 'HH:MM.' }, hasta: { type: 'string', description: 'HH:MM, después de desde.' },
+            emoji: { type: 'string', description: 'Por defecto 📌.' }, color: { type: 'string', enum: COLORES_RUTINA, description: 'Por defecto azul.' }, notas: { type: 'string' },
+        }, ['titulo', 'dias', 'desde', 'hasta']), ESCRIBIR,
+        async (db, a) => {
+            const titulo = texto(a.titulo, 'titulo', MAX.titulo);
+            const lista = dias(a.dias);
+            if (!lista.length) falla('Indica al menos un día.');
+            const horaInicio = hora(a.desde, 'desde');
+            const horaFin = hora(a.hasta, 'hasta');
+            if (minutos(horaFin) <= minutos(horaInicio)) falla('La hora de fin debe ser mayor que la de inicio.');
+            const base = {
+                titulo, emoji: dado(a.emoji) && a.emoji !== '' ? texto(a.emoji, 'emoji', MAX.emoji) : '📌', color: dado(a.color) ? enumerado(a.color, 'color', COLORES_RUTINA) : 'azul',
+                horaInicio, horaFin, notas: dado(a.notas) ? textoOVacio(a.notas, 'notas', MAX.notas, { multilinea: true }) : '',
+            };
+            const ahora = ahoraISO();
+            const docs = lista.map(dia => ({ id: idAutomatico(), datos: { ...base, dia, origen: 'mcp', createdAt: ahora } }));
+            await db.commit(docs.map(d => ({ tipo: 'crear', coleccion: 'rutina', id: d.id, datos: d.datos })));
+            return { mensaje: `Rutina: ${titulo} de ${horaInicio} a ${horaFin} los ${lista.map(d => DIAS[d]).join(', ')}.`, datos: { bloques: docs.map(d => ({ id: d.id, ...d.datos, dia: DIAS[d.datos.dia] })) } };
+        }),
+    herramienta('actualizar_bloque_rutina', 'Actualizar bloque de rutina', 'Cambia un bloque de la rutina: actividad, día, horas, emoji, color o notas.',
+        obj({
+            id: P.id('del bloque'), titulo: { type: 'string' }, dia: { type: 'string', enum: DIAS },
+            desde: { type: 'string' }, hasta: { type: 'string' }, emoji: { type: 'string' }, color: { type: 'string', enum: COLORES_RUTINA }, notas: { type: 'string' },
+        }, ['id']), EDITAR,
+        async (db, a) => {
+            const b = await leerExistente(db, 'rutina', a.id, 'un bloque de rutina');
+            const cambios = {};
+            if (dado(a.titulo)) cambios.titulo = texto(a.titulo, 'titulo', MAX.titulo);
+            if (dado(a.dia)) cambios.dia = diaSemana(a.dia);
+            if (dado(a.desde)) cambios.horaInicio = hora(a.desde, 'desde');
+            if (dado(a.hasta)) cambios.horaFin = hora(a.hasta, 'hasta');
+            if ((cambios.horaInicio || cambios.horaFin) && minutos(cambios.horaFin || b.horaFin) <= minutos(cambios.horaInicio || b.horaInicio)) falla('La hora de fin debe ser mayor que la de inicio.');
+            if (dado(a.emoji)) cambios.emoji = texto(a.emoji, 'emoji', MAX.emoji);
+            if (dado(a.color)) cambios.color = enumerado(a.color, 'color', COLORES_RUTINA);
+            if (a.notas !== undefined) cambios.notas = textoOVacio(a.notas, 'notas', MAX.notas, { multilinea: true });
+            if (!Object.keys(cambios).length) falla('No indicaste ningún cambio.');
+            const doc = await db.actualizar('rutina', b.id, cambios);
+            return { mensaje: 'Bloque de rutina actualizado.', datos: { bloque: { id: doc.id, titulo: doc.titulo, dia: DIAS[doc.dia] ?? null, desde: doc.horaInicio, hasta: doc.horaFin } } };
+        }),
+    herramienta('borrar_bloque_rutina', 'Borrar bloque de rutina', 'Borra un bloque de la rutina semanal (solo ese día).',
+        obj({ id: P.id('del bloque') }, ['id']), BORRAR,
+        async (db, a) => {
+            const b = await leerExistente(db, 'rutina', a.id, 'un bloque de rutina');
+            await db.borrar('rutina', b.id);
+            return { mensaje: `Bloque borrado: ${b.titulo || ''} (${DIAS[b.dia] || ''}).`, datos: { borrado: { id: b.id, titulo: b.titulo ?? null, dia: DIAS[b.dia] ?? null } } };
+        }),
+
+    // --- Diario (Inicio.jsx: una entrada por día) ---
+    herramienta('diario', 'Leer diario',
+        'Entradas del diario del usuario (ánimo de 1 a 5 y texto) entre dos fechas; por defecto los últimos 30 días. Solo lectura.',
+        obj({ desde: P.fecha('Desde'), hasta: P.fecha('Hasta (por defecto hoy):') }), LEER,
+        async (db, a) => {
+            const hasta = dado(a.hasta) ? fecha(a.hasta, 'hasta') : hoyKey();
+            const desde = dado(a.desde) ? fecha(a.desde, 'desde') : sumarDias(hasta, -30);
+            if (desde > hasta) falla('desde no puede ser posterior a hasta.');
+            const filas = await db.rango('diario', 'fecha', desde, hasta, 100);
+            return { mensaje: `${filas.length} entradas del diario entre ${desde} y ${hasta}.`, datos: { desde, hasta, entradas: filas.map(e => ({ id: e.id, fecha: e.fecha ?? null, animo: e.animo ?? null, texto: e.texto ?? '' })) } };
+        }),
+    herramienta('escribir_diario', 'Escribir en el diario',
+        'Escribe la entrada del diario de un día (por defecto hoy): si ya existe, reemplaza su texto (y el ánimo si lo das); si no, la crea con ánimo 3 por defecto.',
+        obj({ texto: { type: 'string', description: 'Máximo 5000 caracteres.' }, animo: { type: 'integer', description: '1 (muy mal) a 5 (muy bien).' }, fecha: P.fecha('Día (por defecto hoy):') }, ['texto']), EDITAR,
+        async (db, a) => {
+            const t = texto(a.texto, 'texto', MAX.diario, { multilinea: true });
+            const animo = dado(a.animo) ? entero(a.animo, 'animo', 1, 5) : undefined;
+            const f = dado(a.fecha) ? fecha(a.fecha) : hoyKey();
+            if (f > hoyKey()) falla('No se puede escribir el diario de un día futuro.');
+            const existentes = await db.consultar('diario', 'fecha', f, 2);
+            if (existentes.length > 1) falla(`Hay más de una entrada del diario el ${f}; edítala desde la app.`);
+            if (existentes.length) {
+                const doc = await db.actualizar('diario', existentes[0].id, { texto: t, ...(animo !== undefined ? { animo } : {}) });
+                return { mensaje: `Diario del ${f} actualizado.`, datos: { entrada: { id: doc.id, fecha: f, animo: doc.animo ?? null, texto: doc.texto, creada: false } } };
+            }
+            const datos = { fecha: f, animo: animo ?? 3, texto: t, origen: 'mcp', createdAt: ahoraISO() };
+            const nuevo = await db.crear('diario', datos);
+            return { mensaje: `Diario del ${f} escrito.`, datos: { entrada: { id: nuevo, ...datos, creada: true } } };
+        }),
+
+    // --- Reglas de ahorro (src/lib/reglas.js, Metas.jsx: ReglasAhorro) ---
+    herramienta('crear_regla_ahorro', 'Crear regla de ahorro',
+        'Crea una regla que aparta ahorro para una meta financiera de cada ingreso nuevo (desde hoy): un porcentaje o un monto fijo (solo si el ingreso es mayor), de cualquier ingreso o de una categoría. auto true aparta sin preguntar; false la app pide confirmación. La aplica la app.',
+        obj({
+            meta: P.id('de la meta financiera'), tipo: { type: 'string', enum: ['porcentaje', 'fijo'] },
+            valor: { type: 'number', description: 'Porcentaje (0 a 100) o monto fijo en COP.' },
+            categoria: { type: 'string', description: 'Categoría de ingreso; vacío = cualquier ingreso.' }, auto: { type: 'boolean', description: 'Por defecto false.' },
+        }, ['meta', 'tipo', 'valor']), ESCRIBIR,
+        async (db, a) => {
+            const tipo = enumerado(a.tipo, 'tipo', ['porcentaje', 'fijo']);
+            const valor = tipo === 'porcentaje' ? decimal(a.valor, 'valor', 0.01, 100) : monto(a.valor, 'valor');
+            const categoria = dado(a.categoria) ? textoOVacio(a.categoria, 'categoria', MAX.categoria) : '';
+            const auto = dado(a.auto) ? booleano(a.auto, 'auto') : false;
+            const meta = await leerExistente(db, 'metas', a.meta, 'una meta');
+            if (meta.tipo === 'personal') falla('Las reglas de ahorro son para metas financieras.');
+            if (meta.completada) falla('Esa meta ya está completada.');
+            const datos = { metaId: meta.id, tipo, valor, categoria, auto, activa: true, origen: 'mcp', createdAt: ahoraISO() };
+            const nuevo = await db.crear('reglas_ahorro', datos);
+            return { mensaje: `Regla creada: ${describirRegla(datos, meta)}.`, datos: { regla: { id: nuevo, ...datos } } };
+        }),
+    herramienta('actualizar_regla_ahorro', 'Actualizar regla de ahorro', 'Pausa o activa una regla de ahorro, o cambia su meta, tipo, valor, categoría o si es automática. Aplica a los ingresos que lleguen después.',
+        obj({
+            id: P.id('de la regla'), activa: { type: 'boolean' }, meta: P.id('de la meta financiera'), tipo: { type: 'string', enum: ['porcentaje', 'fijo'] },
+            valor: { type: 'number' }, categoria: { type: 'string', description: '"" = cualquier ingreso.' }, auto: { type: 'boolean' },
+        }, ['id']), EDITAR,
+        async (db, a) => {
+            const r = await leerExistente(db, 'reglas_ahorro', a.id, 'una regla de ahorro');
+            const cambios = {};
+            if (dado(a.activa)) cambios.activa = booleano(a.activa, 'activa');
+            if (dado(a.auto)) cambios.auto = booleano(a.auto, 'auto');
+            if (a.categoria !== undefined) cambios.categoria = textoOVacio(a.categoria, 'categoria', MAX.categoria);
+            const tipo = dado(a.tipo) ? enumerado(a.tipo, 'tipo', ['porcentaje', 'fijo']) : r.tipo;
+            if (dado(a.tipo)) cambios.tipo = tipo;
+            if (dado(a.valor)) cambios.valor = tipo === 'porcentaje' ? decimal(a.valor, 'valor', 0.01, 100) : monto(a.valor, 'valor');
+            else if (dado(a.tipo) && a.tipo !== r.tipo) falla('Si cambias el tipo, indica también el valor.');
+            let meta = null;
+            if (dado(a.meta)) {
+                meta = await leerExistente(db, 'metas', a.meta, 'una meta');
+                if (meta.tipo === 'personal') falla('Las reglas de ahorro son para metas financieras.');
+                cambios.metaId = meta.id;
+            }
+            if (!Object.keys(cambios).length) falla('No indicaste ningún cambio.');
+            const doc = await db.actualizar('reglas_ahorro', r.id, cambios);
+            return { mensaje: 'Regla de ahorro actualizada.', datos: { regla: { id: doc.id, meta_id: doc.metaId ?? null, tipo: doc.tipo, valor: doc.valor, categoria: doc.categoria || '', auto: !!doc.auto, activa: doc.activa !== false } } };
+        }),
+    herramienta('borrar_regla_ahorro', 'Borrar regla de ahorro', 'Borra una regla de ahorro. Lo que ya apartó se conserva.',
+        obj({ id: P.id('de la regla') }, ['id']), BORRAR,
+        async (db, a) => {
+            const r = await leerExistente(db, 'reglas_ahorro', a.id, 'una regla de ahorro');
+            await db.borrar('reglas_ahorro', r.id);
+            return { mensaje: 'Regla de ahorro borrada.', datos: { borrado: { id: r.id, meta_id: r.metaId ?? null } } };
         }),
 
     // --- Recordatorios ---
@@ -550,7 +649,7 @@ export const HERRAMIENTAS_ESCRITURA = [
             dias: { type: 'array', items: { type: 'string', enum: DIAS } },
             emoji: { type: 'string' },
             mensaje: { type: 'string' },
-        }, ['id']), { ...ESCRIBIR, idempotentHint: true },
+        }, ['id']), EDITAR,
         async (db, a) => {
             const r = await leerExistente(db, 'recordatorios', a.id, 'un recordatorio');
             const sistema = esSistema(r);
@@ -578,6 +677,13 @@ export const HERRAMIENTAS_ESCRITURA = [
         }),
 ];
 
+// Una herramienta por operación: las de finanzas (con cascadas) primero.
+export const HERRAMIENTAS_ESCRITURA = [...HERRAMIENTAS_FINANZAS, ...HERRAMIENTAS_GENERALES];
+{
+    const nombres = HERRAMIENTAS_ESCRITURA.map(h => h.name);
+    if (new Set(nombres).size !== nombres.length) throw new Error('Herramienta de escritura duplicada');
+}
+
 // Ejecuta una herramienta de escritura con los argumentos del asistente.
 export async function ejecutarEscritura(env, uid, h, args) {
     const a = args && typeof args === 'object' && !Array.isArray(args) ? args : {};
@@ -586,3 +692,5 @@ export async function ejecutarEscritura(env, uid, h, args) {
     if (extra) falla(`Parámetro desconocido: ${extra.slice(0, 40)}.`);
     return h.run(accesoDe(env, uid), a);
 }
+
+

@@ -9,7 +9,7 @@ App personal de finanzas, hábitos, metas y proyectos. Un solo usuario. Interfaz
 - **Plataformas:** web (Cloudflare), iPhone (Capacitor: carga la interfaz desde Cloudflare) y Windows (Electron, `npm run dist:win`).
 - **Notificaciones:** locales, un solo programador en `src/native/programador.js`.
 - **Hoja para Gemini:** `src/lib/hoja.js` sincroniza los datos con una hoja de Google editable.
-- **Conector MCP:** `functions/api/mcp.js` (lectura) y `mcp-escritura.js` (escritura, solo con el scope `finanzas.escritura` del cliente de ChatGPT; Gemini es solo lectura). OAuth en `mcp-oauth.js`. Pruebas: `node pruebas/correr.mjs`.
+- **Conector MCP:** `functions/api/mcp.js` (lectura) y `mcp-escritura.js` + `mcp-finanzas.js` (escritura de toda la app menos la bóveda y el coach, solo con el scope `finanzas.escritura` del cliente de ChatGPT; Gemini es solo lectura). Lo que toca varios documentos va en un commit atómico y replica las cascadas de la app (`src/lib/cascadas.js`): si cambias `borrarMovimiento` o los aportes en la app, actualiza también esa lógica. OAuth en `mcp-oauth.js`. Pruebas: `node pruebas/correr.mjs`.
 
 ## Reglas
 - **No se paga nada:** solo planes gratuitos (Cloudflare Free, Firebase Spark).
