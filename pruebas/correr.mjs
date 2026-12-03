@@ -33,5 +33,6 @@ await build({
     }],
 });
 
-const r = spawnSync(process.execPath, ['--test', salida], { stdio: 'inherit' });
+// F360_RAIZ: las pruebas leen src/App.jsx para comparar con la cascada real de la app.
+const r = spawnSync(process.execPath, ['--test', salida], { stdio: 'inherit', env: { ...process.env, F360_RAIZ: raiz } });
 process.exit(r.status ?? 1);

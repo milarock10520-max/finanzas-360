@@ -91,10 +91,16 @@ export async function leerColeccion(env, uid, coleccion) {
 // Rutas construidas solo con valores validados: uid e id con regex, colección contra
 // listas cerradas. Nunca se interpola entrada sin validar en una URL.
 
-// Colecciones que se pueden crear, editar o borrar desde el servidor.
-export const COLECCIONES_ESCRIBIBLES = new Set(['transacciones', 'tareas', 'proyecto_items', 'metas', 'presupuesto', 'limites', 'habitos', 'recordatorios']);
-// Colecciones que se pueden leer documento a documento o consultar (escribibles + búsquedas por nombre).
-export const COLECCIONES_CONSULTABLES = new Set([...COLECCIONES_ESCRIBIBLES, 'proyectos', 'cuentas']);
+// Colecciones que se pueden crear, editar o borrar desde el servidor (lista cerrada).
+export const COLECCIONES_ESCRIBIBLES = new Set([
+    'transacciones', 'tareas', 'proyecto_items', 'metas', 'presupuesto', 'limites', 'habitos', 'recordatorios',
+    'deudas', 'cuentas', 'activos', 'rutina', 'diario', 'proyectos', 'reglas_ahorro',
+]);
+// Colecciones que se pueden leer documento a documento o consultar.
+export const COLECCIONES_CONSULTABLES = new Set([...COLECCIONES_ESCRIBIBLES]);
+// Nunca se leen ni se escriben desde el servidor MCP (la bóveda y el coach).
+export const COLECCIONES_PROHIBIDAS = new Set(['passwords', 'vault_config', 'proyecto_credenciales', 'coach_mensajes', 'coach_perfil', 'coach_memoria']);
+for (const c of COLECCIONES_PROHIBIDAS) if (COLECCIONES_ESCRIBIBLES.has(c)) throw new Error(`Colección prohibida en la lista de escritura: ${c}`);
 
 export const RE_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const RE_CAMPO = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
@@ -136,10 +142,13 @@ export function camposFirestore(obj) {
     }
     return out;
 }
+// `_version` (no enumerable: nunca sale en respuestas) es el updateTime del documento leído;
+// commit lo usa como precondición para no pisar un cambio hecho entre la lectura y la escritura.
 const deDocumento = (d) => {
     const o = { id: (d.name || '').split('/').pop() };
     const f = d.fields || {};
     for (const k in f) o[k] = val(f[k]);
+    if (d.updateTime) Object.defineProperty(o, '_version', { value: d.updateTime, enumerable: false });
     return o;
 };
 
@@ -217,4 +226,67 @@ export async function consultar(env, uid, coleccion, campo, valor, limite = 10) 
     if (!res.ok) throw new ErrorFirestore(`Firestore consultar ${coleccion}: ${res.status}`, res.status);
     const filas = await res.json();
     return (Array.isArray(filas) ? filas : []).filter(r => r.document).map(r => deDocumento(r.document));
+}
+
+// Documentos cuyo `campo` está entre `desde` y `hasta` (inclusive), del más reciente al más antiguo.
+// Un rango sobre un solo campo no necesita índice compuesto.
+export async function consultarRango(env, uid, coleccion, campo, desde, hasta, limite = 50) {
+    const base = rutaColeccion(env, uid, coleccion, COLECCIONES_CONSULTABLES);
+    if (!RE_CAMPO.test(String(campo || ''))) throw new ErrorFirestore('Nombre de campo inválido', 400);
+    const padre = base.slice(0, base.lastIndexOf('/'));
+    const filtro = (op, v) => ({ fieldFilter: { field: { fieldPath: campo }, op, value: aFirestore(v) } });
+    const res = await pedir(env, `${padre}:runQuery`, {
+        method: 'POST',
+        body: JSON.stringify({ structuredQuery: {
+            from: [{ collectionId: coleccion }],
+            where: { compositeFilter: { op: 'AND', filters: [filtro('GREATER_THAN_OR_EQUAL', desde), filtro('LESS_THAN_OR_EQUAL', hasta)] } },
+            orderBy: [{ field: { fieldPath: campo }, direction: 'DESCENDING' }],
+            limit: Math.min(Math.max(Math.floor(Number(limite)) || 1, 1), 200),
+        } }),
+    });
+    if (!res.ok) throw new ErrorFirestore(`Firestore consultar ${coleccion}: ${res.status}`, res.status);
+    const filas = await res.json();
+    return (Array.isArray(filas) ? filas : []).filter(r => r.document).map(r => deDocumento(r.document));
+}
+
+// --- Escritura atómica (documents:commit): todo o nada ---
+// escrituras: [{ tipo: 'crear', coleccion, id, datos }            → falla si el id ya existe
+//              { tipo: 'actualizar', coleccion, id, datos, version? } → solo los campos dados (updateMask)
+//              { tipo: 'borrar', coleccion, id, version? }]
+// `version` es el updateTime de la lectura (doc._version): si el documento cambió desde entonces,
+// no se aplica nada (409). Sin version, la precondición es que el documento exista.
+export const MAX_ESCRITURAS = 100;
+export async function commit(env, uid, escrituras) {
+    if (!Array.isArray(escrituras) || !escrituras.length) throw new ErrorFirestore('Nada que guardar', 400);
+    if (escrituras.length > MAX_ESCRITURAS) throw new ErrorFirestore('Demasiadas escrituras', 400);
+    const raiz = `projects/${projectIdDe(env)}/databases/(default)/documents`;
+    const vistos = new Set();
+    const nombre = (coleccion, id) => {
+        rutaColeccion(env, uid, coleccion, COLECCIONES_ESCRIBIBLES);
+        const n = `${raiz}/artifacts/${APP_ID}/users/${uid}/${coleccion}/${validarId(id)}`;
+        if (vistos.has(n)) throw new ErrorFirestore('Documento repetido en la misma escritura', 400);
+        vistos.add(n);
+        return n;
+    };
+    const precondicion = (e) => (e.version ? { updateTime: String(e.version) } : { exists: true });
+    const writes = escrituras.map((e) => {
+        if (e.tipo === 'crear') return { update: { name: nombre(e.coleccion, e.id), fields: camposFirestore(e.datos) }, currentDocument: { exists: false } };
+        if (e.tipo === 'actualizar') {
+            const campos = Object.keys(e.datos || {}).filter(k => e.datos[k] !== undefined);
+            if (!campos.length) throw new ErrorFirestore('Nada que actualizar', 400);
+            if (!campos.every(k => RE_CAMPO.test(k))) throw new ErrorFirestore('Nombre de campo inválido', 400);
+            return { update: { name: nombre(e.coleccion, e.id), fields: camposFirestore(e.datos) }, updateMask: { fieldPaths: campos }, currentDocument: precondicion(e) };
+        }
+        if (e.tipo === 'borrar') return { delete: nombre(e.coleccion, e.id), currentDocument: precondicion(e) };
+        throw new ErrorFirestore('Escritura desconocida', 400);
+    });
+    const res = await pedir(env, `https://firestore.googleapis.com/v1/${raiz}:commit`, { method: 'POST', body: JSON.stringify({ writes }) });
+    if (!res.ok) {
+        let estado = '';
+        try { estado = (await res.json())?.error?.status || ''; } catch { /* sin cuerpo */ }
+        if (res.status === 404 || estado === 'NOT_FOUND') throw new ErrorFirestore('No existe', 404);
+        if (res.status === 409 || ['FAILED_PRECONDITION', 'ALREADY_EXISTS', 'ABORTED'].includes(estado)) throw new ErrorFirestore('El documento cambió', 409);
+        throw new ErrorFirestore(`Firestore commit: ${res.status}`, res.status);
+    }
+    return true;
 }

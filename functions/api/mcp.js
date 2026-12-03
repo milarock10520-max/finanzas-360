@@ -9,7 +9,9 @@
 //     sin él no aparecen en tools/list y tools/call las rechaza.
 //   - Cada herramienta lee colecciones de una lista cerrada y devuelve solo campos
 //     elegidos. Nunca se leen: passwords, vault_config, proyecto_credenciales,
-//     diario, coach_mensajes ni coach_memoria (ni contactos, archivos o el mapa de proyectos).
+//     coach_mensajes, coach_perfil ni coach_memoria (ni contactos, archivos, enlaces, notas
+//     o el mapa de proyectos). El diario solo lo lee la herramienta `diario`, que únicamente
+//     ve un token con escritura (mcp-escritura.js).
 //   - Cada llamada queda en los logs del Worker (herramienta + resultado, sin datos).
 
 import { leerColeccion, ErrorFirestore } from '../lib/firestore.js';
@@ -18,6 +20,7 @@ import { HERRAMIENTAS_ESCRITURA, ejecutarEscritura, ErrorUsuario } from './mcp-e
 import { esPosicionInversion, aportesDe, depositado } from '../../src/lib/inversiones.js';
 import { esGastoConsumo, aporteSugeridoMeta, estadoMeta, calcStreak, abonadoDelMes } from '../../src/lib/finanzas.js';
 import { saldoDeuda } from '../../src/lib/deudas.js';
+import { describirRegla } from '../../src/lib/reglas.js';
 
 const VERSIONES = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const ZONA = 'America/Bogota';
@@ -167,7 +170,9 @@ const HERRAMIENTAS = [
                         fecha_objetivo: m.fechaObjetivo || null, frecuencia: m.frecuencia || null,
                         aporte_sugerido: m.fechaObjetivo ? redondo(aporteSugeridoMeta(meta)) : null,
                         estado: estadoMeta(meta).id, completada: !!m.completada || (objetivo > 0 && ahorrado >= objetivo),
-                        ...(m.inversionId ? { vinculada_a_inversion: true } : {}),
+                        ...(m.inversionId ? { vinculada_a_inversion: true, inversion_id: m.inversionId } : {}),
+                        // Aportes con su índice (para quitar_aporte_meta); las vinculadas aportan en la inversión.
+                        lista_aportes: m.inversionId ? [] : (Array.isArray(m.aportes) ? m.aportes : []).map((a, i) => ({ indice: i, monto: n(a.monto), fecha: a.fecha || null, con_movimiento: !!a.tx })),
                     };
                 }),
                 personales: !ver('personales') ? undefined : metas.filter(m => m.tipo === 'personal').map(m => {
@@ -186,11 +191,14 @@ const HERRAMIENTAS = [
             const posiciones = transacciones.filter(esPosicionInversion).filter(inv => !['COP', 'USD'].includes(args.moneda) || (inv.moneda || 'COP') === args.moneda).map(inv => {
                 const aportes = aportesDe(inv);
                 return {
-                    nombre: inv.concepto, tipo: inv.subTipo || null, moneda: inv.moneda || 'COP',
+                    id: inv.id, nombre: inv.concepto, tipo: inv.subTipo || null, moneda: inv.moneda || 'COP',
                     depositado: Math.round(depositado(inv) * 100) / 100, utilidad: Math.round(n(inv.utilidad) * 100) / 100,
                     valor_actual: Math.round((n(inv.monto) + n(inv.utilidad)) * 100) / 100,
                     aportes: aportes.length, ultimo_aporte: aportes.map(a => a.fecha).filter(Boolean).sort().pop() || inv.fecha || null,
                     descuenta_saldo: inv.afectaBalance !== false,
+                    tasa_interes: inv.tasaInteres ?? null, ticker: inv.ticker || null, valor_manual: !!inv.valorManual,
+                    // Ids de aportes (para quitar_aporte_inversion); pago_en_pesos si el aporte creó un gasto en COP.
+                    lista_aportes: aportes.map(a => ({ id: a.id, monto: n(a.monto), fecha: a.fecha || null, ...(a.txId ? { pago_en_pesos: n(a.cop) } : {}) })),
                 };
             });
             const totales = {};
@@ -199,7 +207,7 @@ const HERRAMIENTAS = [
                 t.depositado += p.depositado; t.utilidad += p.utilidad; t.valor_actual += p.valor_actual;
             });
             // Activos: bienes que no dan utilidad (carro, computador…); patrimonio en COP, no tocan el saldo.
-            const bienes = activos.map(a => ({ nombre: a.nombre, tipo: a.tipo || 'Otro', valor_compra: redondo(a.valorCompra) || null, fecha_compra: a.fechaCompra || null, valor_actual: redondo(a.valorActual ?? a.valorCompra) }));
+            const bienes = activos.map(a => ({ id: a.id, nombre: a.nombre, tipo: a.tipo || 'Otro', valor_compra: redondo(a.valorCompra) || null, fecha_compra: a.fechaCompra || null, valor_actual: redondo(a.valorActual ?? a.valorCompra) }));
             return { posiciones, totales_por_moneda: totales, activos: bienes, total_activos_cop: bienes.reduce((a, b) => a + b.valor_actual, 0) };
         },
     },
@@ -317,10 +325,25 @@ const HERRAMIENTAS = [
             };
         },
     },
+    {
+        name: 'reglas_ahorro',
+        description: "The user's automatic savings rules in Finanzas 360: for each new income, a percentage or a fixed amount is set aside for a savings goal (automatically or after confirmation). / Reglas automáticas de ahorro.",
+        inputSchema: esquema({ incluir_pausadas: { type: 'boolean', description: 'Include paused rules (default true).' } }),
+        colecciones: ['reglas_ahorro', 'metas'],
+        run: ({ reglas_ahorro, metas }, args) => ({
+            reglas: reglas_ahorro.filter(r => args.incluir_pausadas !== false || r.activa !== false).map(r => {
+                const meta = metas.find(m => m.id === r.metaId);
+                return {
+                    id: r.id, meta_id: r.metaId || null, meta: meta ? meta.nombre : null, tipo: r.tipo === 'fijo' ? 'fijo' : 'porcentaje', valor: n(r.valor),
+                    categoria: r.categoria || null, automatica: !!r.auto, activa: r.activa !== false, descripcion: describirRegla(r, meta),
+                };
+            }),
+        }),
+    },
 ];
 
 // Colecciones que alguna herramienta puede leer: lista cerrada (defensa en profundidad).
-const PERMITIDAS = new Set(['transacciones', 'limites', 'deudas', 'cuentas', 'activos', 'presupuesto', 'metas', 'habitos', 'rutina', 'recordatorios', 'tareas', 'proyectos', 'proyecto_items']);
+const PERMITIDAS = new Set(['transacciones', 'limites', 'deudas', 'cuentas', 'activos', 'presupuesto', 'metas', 'habitos', 'rutina', 'recordatorios', 'tareas', 'proyectos', 'proyecto_items', 'reglas_ahorro']);
 const ESCRITURA = new Set(HERRAMIENTAS_ESCRITURA.map(h => h.name));
 
 async function ejecutar(env, uid, herramienta, args) {
@@ -331,7 +354,7 @@ async function ejecutar(env, uid, herramienta, args) {
 
 // Instrucciones del servidor (los primeros 512 caracteres deben bastar).
 const instrucciones = (escritura) => escritura
-    ? 'Finanzas 360: datos personales del usuario. Montos en pesos colombianos (COP); fechas en hora de Colombia. Puedes leer y también crear, editar o borrar: gastos e ingresos simples, tareas rápidas y de proyectos, metas, presupuesto, topes, hábitos y recordatorios (usa el id que dan las herramientas de lectura). Lo protegido (aportes a metas o inversiones, reglas de ahorro, abonos a deudas, transferencias, cuentas, deudas y proyectos) se hace desde la app. Las reuniones están en Google Calendar, no aquí.'
+    ? 'Finanzas 360: datos personales del usuario. Montos en COP salvo inversiones en USD; fechas en hora de Colombia. Puedes leer y crear, editar o borrar casi todo: movimientos, transferencias, inversiones, activos, deudas, cuentas, metas y sus aportes, presupuesto, reglas de ahorro, proyectos, hábitos, rutina, diario y recordatorios. Usa los ids de las lecturas. Borrar o quitar deshace lo ligado y lo lista en "tambien": cuéntaselo al usuario. Sin acceso a bóveda ni coach. Reuniones: Google Calendar.'
     : 'Finanzas 360: datos personales del usuario (finanzas, presupuesto, metas, hábitos, recordatorios, tareas y proyectos), solo lectura: este acceso no puede crear, editar ni borrar. Montos en pesos colombianos (COP) salvo que se indique USD. Las fechas están en hora de Colombia. Los cambios se hacen desde la app. Las reuniones están en Google Calendar, no aquí.';
 
 const resultado = (texto, estructurado, isError = false) => ({ content: [{ type: 'text', text: texto }], ...(estructurado ? { structuredContent: estructurado } : {}), isError });
@@ -369,7 +392,7 @@ export async function mcpPost(context) {
             return rpcOk(id, {
                 protocolVersion: VERSIONES.includes(pedida) ? pedida : VERSIONES[1],
                 capabilities: { tools: { listChanged: false } },
-                serverInfo: { name: 'finanzas-360', title: 'Finanzas 360', version: '1.1.0' },
+                serverInfo: { name: 'finanzas-360', title: 'Finanzas 360', version: '1.2.0' },
                 instructions: instrucciones(puedeEscribir),
             });
         }
@@ -387,7 +410,7 @@ export async function mcpPost(context) {
                 const h = HERRAMIENTAS_ESCRITURA.find(x => x.name === params.name);
                 if (!puedeEscribir) {
                     console.warn(`mcp: ${h.name} rechazada (sin permiso de escritura)`);
-                    return rpcOk(id, resultado('Este acceso es de solo lectura: no tiene permiso para crear, editar ni borrar. Haz el cambio desde la app.', null, true));
+                    return rpcOk(id, resultado(h.annotations.readOnlyHint ? 'Esta herramienta no está disponible con este acceso.' : 'Este acceso es de solo lectura: no tiene permiso para crear, editar ni borrar. Haz el cambio desde la app.', null, true));
                 }
                 try {
                     const r = await ejecutarEscritura(env, uid, h, params.arguments);
@@ -399,7 +422,8 @@ export async function mcpPost(context) {
                         return rpcOk(id, resultado(e.message, null, true));
                     }
                     console.error(`mcp: ${h.name} error`, e?.message);
-                    const texto = e instanceof ErrorFirestore && e.status === 404 ? 'Ese registro ya no existe.'
+                    const texto = e instanceof ErrorFirestore && e.status === 404 ? 'Ese registro ya no existe; no se cambió nada.'
+                        : e instanceof ErrorFirestore && e.status === 409 ? 'Los datos cambiaron mientras se guardaba (quizá desde la app); no se cambió nada. Vuelve a consultar y repite.'
                         : e instanceof ErrorFirestore && (e.status === 400 || e.status === 403) ? 'Solicitud no permitida.'
                             : 'No se pudo guardar el cambio en este momento. Intenta de nuevo.';
                     return rpcOk(id, resultado(texto, null, true));
