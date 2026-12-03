@@ -86,3 +86,135 @@ export async function leerColeccion(env, uid, coleccion) {
     } while (pageToken);
     return out;
 }
+
+// --- Escritura y lecturas puntuales (conector MCP con permiso de escritura) ---
+// Rutas construidas solo con valores validados: uid e id con regex, colección contra
+// listas cerradas. Nunca se interpola entrada sin validar en una URL.
+
+// Colecciones que se pueden crear, editar o borrar desde el servidor.
+export const COLECCIONES_ESCRIBIBLES = new Set(['transacciones', 'tareas', 'proyecto_items', 'metas', 'presupuesto', 'limites', 'habitos', 'recordatorios']);
+// Colecciones que se pueden leer documento a documento o consultar (escribibles + búsquedas por nombre).
+export const COLECCIONES_CONSULTABLES = new Set([...COLECCIONES_ESCRIBIBLES, 'proyectos', 'cuentas']);
+
+export const RE_ID = /^[A-Za-z0-9_-]{1,128}$/;
+const RE_CAMPO = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+
+export class ErrorFirestore extends Error {
+    constructor(mensaje, status) { super(mensaje); this.status = status; }
+}
+
+function rutaColeccion(env, uid, coleccion, permitidas) {
+    if (!RE_ID.test(String(uid || ''))) throw new ErrorFirestore('uid inválido', 400);
+    if (!permitidas.has(coleccion)) throw new ErrorFirestore(`Colección no permitida: ${String(coleccion).slice(0, 40)}`, 403);
+    return `https://firestore.googleapis.com/v1/projects/${projectIdDe(env)}/databases/(default)/documents/artifacts/${APP_ID}/users/${uid}/${coleccion}`;
+}
+const validarId = (id) => {
+    if (!RE_ID.test(String(id || ''))) throw new ErrorFirestore('id inválido', 400);
+    return id;
+};
+
+// JS -> valor de Firestore (REST). Enteros como integerValue y el resto como doubleValue,
+// igual que el SDK web; las fechas se guardan como texto ISO (así las guarda la app).
+export function aFirestore(v) {
+    if (v === null || v === undefined) return { nullValue: null };
+    if (typeof v === 'string') return { stringValue: v };
+    if (typeof v === 'boolean') return { booleanValue: v };
+    if (typeof v === 'number') {
+        if (!Number.isFinite(v)) throw new ErrorFirestore('Número inválido', 400);
+        return Number.isSafeInteger(v) && !Object.is(v, -0) ? { integerValue: String(v) } : { doubleValue: v };
+    }
+    if (v instanceof Date) return { stringValue: v.toISOString() };
+    if (Array.isArray(v)) return { arrayValue: v.length ? { values: v.map(aFirestore) } : {} };
+    if (typeof v === 'object') return { mapValue: { fields: camposFirestore(v) } };
+    throw new ErrorFirestore(`Tipo no soportado: ${typeof v}`, 400);
+}
+export function camposFirestore(obj) {
+    const out = {};
+    for (const [k, v] of Object.entries(obj)) {
+        if (v === undefined) continue;
+        out[k] = aFirestore(v);
+    }
+    return out;
+}
+const deDocumento = (d) => {
+    const o = { id: (d.name || '').split('/').pop() };
+    const f = d.fields || {};
+    for (const k in f) o[k] = val(f[k]);
+    return o;
+};
+
+// Id automático de 20 caracteres, como los que genera Firestore.
+const ALFABETO = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+export function idAutomatico() {
+    let id = '';
+    while (id.length < 20) {
+        const bytes = crypto.getRandomValues(new Uint8Array(40));
+        for (const b of bytes) {
+            if (b < 248 && id.length < 20) id += ALFABETO[b % 62]; // 248 = 62 * 4: sin sesgo
+        }
+    }
+    return id;
+}
+
+async function pedir(env, url, opciones = {}) {
+    const token = await tokenServicio(env);
+    return fetch(url, { ...opciones, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...(opciones.headers || {}) } });
+}
+
+// Un documento del usuario (o null si no existe).
+export async function leerDoc(env, uid, coleccion, id) {
+    const url = `${rutaColeccion(env, uid, coleccion, COLECCIONES_CONSULTABLES)}/${validarId(id)}`;
+    const res = await pedir(env, url);
+    if (res.status === 404) return null;
+    if (!res.ok) throw new ErrorFirestore(`Firestore ${coleccion}: ${res.status}`, res.status);
+    return deDocumento(await res.json());
+}
+
+// Crea un documento con id automático y devuelve el id.
+export async function crearDoc(env, uid, coleccion, datos) {
+    const base = rutaColeccion(env, uid, coleccion, COLECCIONES_ESCRIBIBLES);
+    const id = idAutomatico();
+    const res = await pedir(env, `${base}?documentId=${id}`, { method: 'POST', body: JSON.stringify({ fields: camposFirestore(datos) }) });
+    if (!res.ok) throw new ErrorFirestore(`Firestore crear ${coleccion}: ${res.status}`, res.status);
+    return id;
+}
+
+// Actualiza solo los campos dados. Falla (404) si el documento no existe.
+export async function actualizarDoc(env, uid, coleccion, id, datos) {
+    const base = rutaColeccion(env, uid, coleccion, COLECCIONES_ESCRIBIBLES);
+    const campos = Object.keys(datos).filter(k => datos[k] !== undefined);
+    if (!campos.length) throw new ErrorFirestore('Nada que actualizar', 400);
+    if (!campos.every(k => RE_CAMPO.test(k))) throw new ErrorFirestore('Nombre de campo inválido', 400);
+    const mascara = campos.map(k => `updateMask.fieldPaths=${k}`).join('&');
+    const res = await pedir(env, `${base}/${validarId(id)}?${mascara}&currentDocument.exists=true`, { method: 'PATCH', body: JSON.stringify({ fields: camposFirestore(datos) }) });
+    if (res.status === 404) throw new ErrorFirestore('No existe', 404);
+    if (!res.ok) throw new ErrorFirestore(`Firestore actualizar ${coleccion}: ${res.status}`, res.status);
+    return deDocumento(await res.json());
+}
+
+// Borra un documento. Falla (404) si no existe.
+export async function borrarDoc(env, uid, coleccion, id) {
+    const base = rutaColeccion(env, uid, coleccion, COLECCIONES_ESCRIBIBLES);
+    const res = await pedir(env, `${base}/${validarId(id)}?currentDocument.exists=true`, { method: 'DELETE' });
+    if (res.status === 404) throw new ErrorFirestore('No existe', 404);
+    if (!res.ok) throw new ErrorFirestore(`Firestore borrar ${coleccion}: ${res.status}`, res.status);
+    return true;
+}
+
+// Documentos de una colección del usuario cuyo `campo` es igual a `valor` (runQuery).
+export async function consultar(env, uid, coleccion, campo, valor, limite = 10) {
+    const base = rutaColeccion(env, uid, coleccion, COLECCIONES_CONSULTABLES);
+    if (!RE_CAMPO.test(String(campo || ''))) throw new ErrorFirestore('Nombre de campo inválido', 400);
+    const padre = base.slice(0, base.lastIndexOf('/'));
+    const res = await pedir(env, `${padre}:runQuery`, {
+        method: 'POST',
+        body: JSON.stringify({ structuredQuery: {
+            from: [{ collectionId: coleccion }],
+            where: { fieldFilter: { field: { fieldPath: campo }, op: 'EQUAL', value: aFirestore(valor) } },
+            limit: Math.min(Math.max(Math.floor(Number(limite)) || 1, 1), 50),
+        } }),
+    });
+    if (!res.ok) throw new ErrorFirestore(`Firestore consultar ${coleccion}: ${res.status}`, res.status);
+    const filas = await res.json();
+    return (Array.isArray(filas) ? filas : []).filter(r => r.document).map(r => deDocumento(r.document));
+}
