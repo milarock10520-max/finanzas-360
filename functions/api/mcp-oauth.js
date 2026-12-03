@@ -1,6 +1,14 @@
 // Servidor de autorización OAuth 2.1 para el conector MCP (Gemini u otro asistente).
 //
-// Flujo (authorization code + cliente confidencial, PKCE opcional):
+// Dos clientes confidenciales fijos (sin registro dinámico):
+//   - Gemini (MCP_CLIENT_ID / MCP_CLIENT_SECRET): SOLO LECTURA. PKCE opcional.
+//   - ChatGPT (MCP_CHATGPT_CLIENT_ID / MCP_CHATGPT_CLIENT_SECRET, opcional): lectura y,
+//     si lo pide, escritura (scope finanzas.escritura). PKCE S256 obligatorio.
+// El scope concedido, el cliente y el recurso (RFC 8707) quedan guardados con el código
+// y con cada token, y se conservan al refrescar. Todas las respuestas de autorización
+// que vuelven al asistente llevan `iss` (RFC 9207).
+//
+// Flujo (authorization code):
 //   1. Gemini descubre /.well-known/oauth-protected-resource y
 //      /.well-known/oauth-authorization-server.
 //   2. Abre GET /oauth/authorize: una página que explica qué se comparte.
@@ -22,6 +30,9 @@
 //
 // Variables de entorno:
 //   - MCP_CLIENT_ID / MCP_CLIENT_SECRET  (los mismos que se pegan en Gemini)
+//   - MCP_CHATGPT_CLIENT_ID / MCP_CHATGPT_CLIENT_SECRET  (opcionales: los que se pegan en
+//                        ChatGPT; sin ellos ese cliente no está habilitado)
+//   - MCP_CHATGPT_REDIRECT_URIS  (opcional) redirect_uri exactas extra para ChatGPT, por coma.
 //   - MCP_ALLOWED_UIDS   uids de Firebase con acceso, separados por coma
 //   - GOOGLE_OAUTH_CLIENT_ID / GOOGLE_OAUTH_CLIENT_SECRET  (ya existentes: cliente web
 //                        de Google del proyecto; /api/google/callback ya está autorizado)
@@ -36,6 +47,8 @@ const TTL_CODIGO = 300;
 const TTL_ACCESO = 3600;
 const TTL_REFRESCO = 30 * 24 * 3600;
 export const SCOPE = 'finanzas.lectura';
+export const SCOPE_ESCRITURA = 'finanzas.escritura';
+export const SCOPES = [SCOPE, SCOPE_ESCRITURA];
 
 const JSON_HEADERS = { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' };
 const json = (obj, status = 200, extra = {}) => new Response(JSON.stringify(obj), { status, headers: { ...JSON_HEADERS, ...extra } });
@@ -76,19 +89,61 @@ function redirectPermitida(env, uri) {
     return u.hostname === 'google.com' || u.hostname.endsWith('.google.com');
 }
 
-const configurado = (env) => !!(env.MCP_CLIENT_ID && env.MCP_CLIENT_SECRET && env.MCP_ALLOWED_UIDS);
+// ChatGPT: solo sus dos formas de retorno documentadas (comparación exacta sobre el texto,
+// sin query ni fragmento) o la lista exacta de MCP_CHATGPT_REDIRECT_URIS.
+const CHATGPT_REDIRECT = 'https://chatgpt.com/connector_platform_oauth_redirect';
+const CHATGPT_REDIRECT_RE = /^https:\/\/chatgpt\.com\/connector\/oauth\/[A-Za-z0-9_-]{1,200}$/;
+function redirectChatGPT(env, uri) {
+    const u = String(uri || '');
+    return u === CHATGPT_REDIRECT || CHATGPT_REDIRECT_RE.test(u) || lista(env.MCP_CHATGPT_REDIRECT_URIS).includes(u);
+}
+
+// Clientes habilitados según los secretos presentes.
+function clientes(env) {
+    const out = [];
+    if (env.MCP_CLIENT_ID && env.MCP_CLIENT_SECRET) {
+        out.push({ id: env.MCP_CLIENT_ID, secreto: env.MCP_CLIENT_SECRET, nombre: 'gemini', scopes: [SCOPE], pkce: false, redirect: redirectPermitida });
+    }
+    if (env.MCP_CHATGPT_CLIENT_ID && env.MCP_CHATGPT_CLIENT_SECRET && env.MCP_CHATGPT_CLIENT_ID !== env.MCP_CLIENT_ID) {
+        out.push({ id: env.MCP_CHATGPT_CLIENT_ID, secreto: env.MCP_CHATGPT_CLIENT_SECRET, nombre: 'chatgpt', scopes: [SCOPE, SCOPE_ESCRITURA], pkce: true, redirect: redirectChatGPT });
+    }
+    return out;
+}
+const clienteDe = (env, id) => (id ? clientes(env).find(c => c.id === id) || null : null);
+
+const configurado = (env) => !!(env.MCP_ALLOWED_UIDS && clientes(env).length);
+
+// Scope concedido: siempre lectura; escritura solo si el cliente la admite y la pide
+// (o no pide nada: el cliente de ChatGPT existe para eso). Lo que el cliente no admite se
+// ignora (Gemini nunca obtiene escritura aunque la pida), igual que los scopes desconocidos.
+function scopeConcedido(cliente, pedido) {
+    const pedidos = String(pedido || '').split(/\s+/).filter(Boolean);
+    const conceder = [SCOPE];
+    if (cliente.scopes.includes(SCOPE_ESCRITURA) && (!pedidos.length || pedidos.includes(SCOPE_ESCRITURA))) conceder.push(SCOPE_ESCRITURA);
+    return conceder.join(' ');
+}
+
+// Recurso MCP de este servidor (RFC 8707). Se tolera con o sin barra final.
+export const recursoDe = (origin) => `${origin}/mcp`;
+export function recursoValido(origin, resource) {
+    if (!resource) return true;
+    return resource === recursoDe(origin) || resource === `${recursoDe(origin)}/`;
+}
 
 // Parámetros de /oauth/authorize validados (o un error para mostrar en pantalla).
-function validarSolicitud(env, p) {
+function validarSolicitud(env, p, origin) {
     if (!configurado(env)) return { error: 'El conector no está configurado en el servidor.' };
     if (p.response_type !== 'code') return { error: 'response_type no soportado.' };
-    if (!p.client_id || p.client_id !== env.MCP_CLIENT_ID) return { error: 'Cliente desconocido.' };
-    if (!p.redirect_uri || !redirectPermitida(env, p.redirect_uri)) {
+    const cliente = clienteDe(env, p.client_id);
+    if (!cliente) return { error: 'Cliente desconocido.' };
+    if (!p.redirect_uri || !cliente.redirect(env, p.redirect_uri)) {
         console.warn('mcp-oauth: redirect_uri rechazada:', p.redirect_uri);
         return { error: 'Dirección de retorno no permitida.' };
     }
     if (p.code_challenge && (p.code_challenge_method || 'plain') !== 'S256') return { error: 'Solo se admite PKCE S256.' };
-    return { ok: true };
+    if (cliente.pkce && (!p.code_challenge || p.code_challenge_method !== 'S256')) return { error: 'Este cliente debe usar PKCE (S256).' };
+    if (!recursoValido(origin, p.resource)) return { error: 'Recurso (resource) no válido para este servidor.' };
+    return { ok: true, cliente, scope: scopeConcedido(cliente, p.scope), resource: p.resource ? recursoDe(origin) : null };
 }
 
 // --- Metadatos (descubrimiento) ---
@@ -97,7 +152,7 @@ export function metadatosRecurso(request) {
     return json({
         resource: `${origin}/mcp`,
         authorization_servers: [origin],
-        scopes_supported: [SCOPE],
+        scopes_supported: SCOPES,
         bearer_methods_supported: ['header'],
         resource_name: 'Finanzas 360',
     });
@@ -113,14 +168,16 @@ export function metadatosServidor(request) {
         grant_types_supported: ['authorization_code', 'refresh_token'],
         code_challenge_methods_supported: ['S256'],
         token_endpoint_auth_methods_supported: ['client_secret_post', 'client_secret_basic'],
-        scopes_supported: [SCOPE],
+        scopes_supported: SCOPES,
+        // RFC 9207: todas las respuestas de autorización que vuelven al cliente llevan `iss`.
+        authorization_response_iss_parameter_supported: true,
     });
 }
 
 // --- Página de autorización ---
 const escaparHTML = (s) => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-function paginaAutorizar({ error, permitir, cancelar }) {
+function paginaAutorizar({ error, permitir, cancelar, escritura }) {
     return `<!doctype html><html lang="es"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Conectar Finanzas 360</title>
@@ -142,14 +199,20 @@ function paginaAutorizar({ error, permitir, cancelar }) {
   <div class="logo">F</div>
   <h1>Conectar Finanzas 360</h1>
   ${error ? `<p class="err">${escaparHTML(error)}</p>` : `
+  ${escritura ? `<p>Un asistente de IA pide permiso para <b>leer y modificar</b> tus datos de Finanzas 360.</p>
+  <ul>
+    <li>Leer: saldo, movimientos, presupuesto, metas, inversiones, deudas, cuentas, hábitos, rutina, recordatorios, tareas y proyectos</li>
+    <li>Crear, editar y borrar: gastos e ingresos simples, tareas rápidas, tareas de proyectos, metas, presupuesto, topes, hábitos y recordatorios</li>
+  </ul>
+  <p>Aportes, reglas de ahorro, abonos a deudas, transferencias, inversiones, cuentas, deudas y proyectos solo se cambian desde la app.</p>` : `
   <p>Un asistente de IA pide permiso para <b>leer</b> tus datos de Finanzas 360. No podrá crear, editar ni borrar nada.</p>
   <ul>
     <li>Saldo, movimientos y análisis del mes</li>
     <li>Presupuesto, topes y pagos próximos</li>
     <li>Metas, inversiones, deudas y cuentas</li>
-    <li>Hábitos, rutina y recordatorios</li>
-  </ul>
-  <p class="no">Nunca se comparten: contraseñas de la bóveda, credenciales de proyectos, tu diario ni el chat del coach.</p>
+    <li>Hábitos, rutina, recordatorios, tareas y proyectos</li>
+  </ul>`}
+  <p class="no">Nunca se comparten: contraseñas de la bóveda, credenciales y contactos de proyectos, tu diario ni el chat del coach.</p>
   <div class="btns">
     <a class="btn cancelar" href="${escaparHTML(cancelar)}">Cancelar</a>
     <a class="btn si" href="${escaparHTML(permitir)}">Iniciar sesión y permitir</a>
@@ -187,16 +250,19 @@ const volverAlAsistente = (destino) => html(`<!doctype html><html lang="es"><hea
 const PARAMS = ['response_type', 'client_id', 'redirect_uri', 'state', 'scope', 'code_challenge', 'code_challenge_method', 'resource'];
 const paramsDe = (url) => Object.fromEntries(PARAMS.map(k => [k, url.searchParams.get(k) || '']));
 const conQuery = (base, q) => { const u = new URL(base); Object.entries(q).forEach(([k, v]) => v && u.searchParams.set(k, v)); return u.toString(); };
+// Respuesta de autorización hacia el asistente (éxito o error): siempre con `iss` (RFC 9207).
+const respuestaAutorizacion = (origin, redirectUri, q) => conQuery(redirectUri, { ...q, iss: origin });
 
 // GET /oauth/authorize: página de permiso (enlaces simples, sin JavaScript).
 export function autorizarGet(context) {
     const url = new URL(context.request.url);
     const params = paramsDe(url);
-    const v = validarSolicitud(context.env, params);
+    const v = validarSolicitud(context.env, params, url.origin);
     if (v.error) return paginaError(v.error);
     return html(paginaAutorizar({
         permitir: `/oauth/login?${url.searchParams.toString()}`,
-        cancelar: conQuery(params.redirect_uri, { error: 'access_denied', state: params.state }),
+        cancelar: respuestaAutorizacion(url.origin, params.redirect_uri, { error: 'access_denied', state: params.state }),
+        escritura: v.scope.split(' ').includes(SCOPE_ESCRITURA),
     }));
 }
 
@@ -205,7 +271,7 @@ export async function loginGet(context) {
     const { request, env } = context;
     const url = new URL(request.url);
     const params = paramsDe(url);
-    const v = validarSolicitud(env, params);
+    const v = validarSolicitud(env, params, url.origin);
     if (v.error) return paginaError(v.error);
     if (!env.GOOGLE_OAUTH_CLIENT_ID || !env.GOOGLE_OAUTH_CLIENT_SECRET) return paginaError('Falta el cliente de Google en el servidor.', 500);
 
@@ -233,10 +299,10 @@ export async function callbackGoogle(context) {
     if (!raw) return paginaError('La solicitud venció o ya se usó. Vuelve a conectar desde el asistente.');
     await env.GOOGLE_TOKENS.delete(clave); // un solo uso
     const params = JSON.parse(raw);
-    const v = validarSolicitud(env, params);
+    const v = validarSolicitud(env, params, url.origin);
     if (v.error) return paginaError(v.error);
     if (url.searchParams.get('error') || !url.searchParams.get('code')) {
-        return volverAlAsistente(conQuery(params.redirect_uri, { error: 'access_denied', state: params.state }));
+        return volverAlAsistente(respuestaAutorizacion(url.origin, params.redirect_uri, { error: 'access_denied', state: params.state }));
     }
 
     // 1. Código de Google -> id_token (canje directo con Google por TLS: no hace falta verificar la firma).
@@ -279,20 +345,31 @@ export async function callbackGoogle(context) {
         client_id: params.client_id,
         redirect_uri: params.redirect_uri,
         code_challenge: params.code_challenge || null,
+        scope: v.scope,
+        resource: v.resource,
     }), { expirationTtl: TTL_CODIGO });
-    console.log('mcp-oauth: código emitido');
-    return volverAlAsistente(conQuery(params.redirect_uri, { code: codigo, state: params.state }));
+    console.log(`mcp-oauth: código emitido (${v.cliente.nombre}, ${v.scope})`);
+    return volverAlAsistente(respuestaAutorizacion(url.origin, params.redirect_uri, { code: codigo, state: params.state }));
 }
 
 // --- Emisión de tokens ---
-async function emitirTokens(env, uid) {
+// Con cada token se guarda: uid, cliente, scope concedido y recurso (o null).
+async function emitirTokens(env, { uid, client_id, scope, resource }) {
     const acceso = aleatorio();
     const refresco = aleatorio();
+    const valor = JSON.stringify({ uid, client_id, scope, resource: resource || null });
     await Promise.all([
-        env.GOOGLE_TOKENS.put(`mcp:at:${await sha256(acceso)}`, JSON.stringify({ uid }), { expirationTtl: TTL_ACCESO }),
-        env.GOOGLE_TOKENS.put(`mcp:rt:${await sha256(refresco)}`, JSON.stringify({ uid }), { expirationTtl: TTL_REFRESCO }),
+        env.GOOGLE_TOKENS.put(`mcp:at:${await sha256(acceso)}`, valor, { expirationTtl: TTL_ACCESO }),
+        env.GOOGLE_TOKENS.put(`mcp:rt:${await sha256(refresco)}`, valor, { expirationTtl: TTL_REFRESCO }),
     ]);
-    return json({ access_token: acceso, token_type: 'Bearer', expires_in: TTL_ACCESO, refresh_token: refresco, scope: SCOPE });
+    return json({ access_token: acceso, token_type: 'Bearer', expires_in: TTL_ACCESO, refresh_token: refresco, scope });
+}
+
+// Scope guardado, recortado a lo que el cliente admite hoy. Los tokens anteriores a este
+// cambio (solo { uid }) eran del cliente de Gemini: lectura.
+function scopeVigente(cliente, scope) {
+    const ok = String(scope || SCOPE).split(/\s+/).filter(s => cliente.scopes.includes(s));
+    return (ok.includes(SCOPE) ? ok : [SCOPE, ...ok]).join(' ');
 }
 
 // Credenciales del cliente: Basic (client_secret_basic) o en el cuerpo (client_secret_post).
@@ -315,9 +392,13 @@ export async function tokenPost(context) {
     try { form = new URLSearchParams(await request.text()); } catch { return errorOAuth('invalid_request', 'Cuerpo inválido.'); }
 
     const { id, secreto } = credencialesCliente(request, form);
-    if (id !== env.MCP_CLIENT_ID || !(await igualesSeguro(secreto, env.MCP_CLIENT_SECRET))) {
+    const cliente = clienteDe(env, id);
+    if (!cliente || !(await igualesSeguro(secreto, cliente.secreto))) {
         return errorOAuth('invalid_client', 'Credenciales de cliente inválidas.', 401);
     }
+    const origin = new URL(request.url).origin;
+    const recursoPedido = form.get('resource') || '';
+    if (!recursoValido(origin, recursoPedido)) return errorOAuth('invalid_target', 'Recurso (resource) no válido para este servidor.');
 
     const tipo = form.get('grant_type');
     if (tipo === 'authorization_code') {
@@ -327,29 +408,47 @@ export async function tokenPost(context) {
         await env.GOOGLE_TOKENS.delete(clave); // un solo uso
         const c = JSON.parse(raw);
         if (c.client_id !== id || c.redirect_uri !== form.get('redirect_uri')) return errorOAuth('invalid_grant', 'El código no corresponde a esta solicitud.');
+        if (cliente.pkce && !c.code_challenge) return errorOAuth('invalid_grant', 'Falta PKCE.');
         if (c.code_challenge && (await sha256(form.get('code_verifier') || '')) !== c.code_challenge) return errorOAuth('invalid_grant', 'code_verifier inválido.');
         if (!uidPermitido(env, c.uid)) return errorOAuth('invalid_grant', 'Acceso revocado.');
-        return emitirTokens(env, c.uid);
+        // resource en el canje: debe coincidir con el de la autorización (si lo hubo).
+        if (recursoPedido && c.resource && recursoDe(origin) !== c.resource) return errorOAuth('invalid_target', 'El recurso no coincide con el autorizado.');
+        const resource = c.resource || (recursoPedido ? recursoDe(origin) : null);
+        return emitirTokens(env, { uid: c.uid, client_id: id, scope: scopeVigente(cliente, c.scope), resource });
     }
 
     if (tipo === 'refresh_token') {
         const clave = `mcp:rt:${await sha256(form.get('refresh_token') || '')}`;
         const raw = await env.GOOGLE_TOKENS.get(clave);
         if (!raw) return errorOAuth('invalid_grant', 'Refresh token inválido o vencido.');
+        const r = JSON.parse(raw);
+        // Debe ser del mismo cliente (los tokens antiguos, sin client_id, eran de Gemini).
+        if ((r.client_id || env.MCP_CLIENT_ID) !== id) return errorOAuth('invalid_grant', 'El refresh token no es de este cliente.');
+        if (recursoPedido && r.resource && recursoDe(origin) !== r.resource) return errorOAuth('invalid_target', 'El recurso no coincide con el autorizado.');
         await env.GOOGLE_TOKENS.delete(clave); // rotación: cada refresh token sirve una vez
-        const { uid } = JSON.parse(raw);
-        if (!uidPermitido(env, uid)) return errorOAuth('invalid_grant', 'Acceso revocado.');
-        return emitirTokens(env, uid);
+        if (!uidPermitido(env, r.uid)) return errorOAuth('invalid_grant', 'Acceso revocado.');
+        const resource = r.resource || (recursoPedido ? recursoDe(origin) : null);
+        return emitirTokens(env, { uid: r.uid, client_id: id, scope: scopeVigente(cliente, r.scope), resource });
     }
 
     return errorOAuth('unsupported_grant_type', 'grant_type no soportado.');
 }
 
-// uid dueño de un access token (o null si no es válido / fue revocado).
-export async function uidDeToken(env, token) {
+// Sesión de un access token: { uid, client_id, scopes } o null si no es válido, fue
+// revocado (uid fuera de MCP_ALLOWED_UIDS o cliente deshabilitado) o es de otro recurso.
+export async function sesionDeToken(env, token, origin) {
     if (!token) return null;
     const raw = await env.GOOGLE_TOKENS.get(`mcp:at:${await sha256(token)}`);
     if (!raw) return null;
-    const { uid } = JSON.parse(raw);
-    return uidPermitido(env, uid) ? uid : null;
+    const t = JSON.parse(raw);
+    if (!uidPermitido(env, t.uid)) return null;
+    const cliente = clienteDe(env, t.client_id || env.MCP_CLIENT_ID);
+    if (!cliente) return null;
+    if (t.resource && origin && t.resource !== recursoDe(origin)) return null;
+    return { uid: t.uid, client_id: cliente.id, scopes: scopeVigente(cliente, t.scope).split(' ') };
+}
+
+// uid dueño de un access token (o null si no es válido / fue revocado).
+export async function uidDeToken(env, token, origin) {
+    return (await sesionDeToken(env, token, origin))?.uid || null;
 }
