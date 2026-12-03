@@ -29,3 +29,12 @@ App personal de finanzas, hábitos, metas y proyectos. Un solo usuario. Interfaz
 - `npm run build` — compila interfaz y Worker.
 - `npx wrangler deploy --dry-run` — comprueba el Worker y sus bindings sin publicar.
 - `npm run dist:win` — instalador de Windows en `release/`.
+
+## Consultarse entre agentes
+- **Claude → Codex:** `codex exec -s read-only -o <archivo> "<pregunta>" < /dev/null` — solo lectura, para segunda opinión o revisión.
+- **Codex → Claude:** `claude -p "<pregunta>"`. Necesita red, así que Codex debe lanzarse con `-s workspace-write -c sandbox_workspace_write.network_access=true`.
+- Cada consulta abre una sesión nueva de Claude que no recuerda conversaciones anteriores, pero lee el repo y este archivo.
+- Uno dirige la tarea y consulta al otro solo cuando aporta (segunda opinión, revisar un cambio delicado).
+- Máximo una ida y vuelta por tema, sin cadenas de consultas.
+- Quien es consultado no modifica archivos salvo que el usuario lo pida.
+- Cada consulta gasta uso de los dos planes.
