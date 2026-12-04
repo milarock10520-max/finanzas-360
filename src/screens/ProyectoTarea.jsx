@@ -4,7 +4,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { X, Check, Plus, Trash2, Repeat, CalendarDays, Flag, ChevronLeft, ChevronRight, AlertTriangle, FolderInput } from 'lucide-react';
 import { BottomSheet } from '../ui/f360.jsx';
-import { REPETIR, estadoFecha, textoFecha, agendaSemana, calendarioMes, ymdLocal } from '../lib/proyectos';
+import { REPETIR, estadoFecha, textoFecha, agendaSemana, calendarioMes, ymdLocal, proyectoRecibeTareaRapida } from '../lib/proyectos';
 
 const ESTADOS = [
     { id: 'pendiente', label: 'Pendiente' },
@@ -284,7 +284,7 @@ export const CalendarioProyecto = ({ tareas, onAbrirTarea }) => {
 
 // --- Bandeja: mandar una tarea rápida a un proyecto ---
 export const MoverAProyectoSheet = ({ tarea, proyectos, onMover, onClose }) => {
-    const activos = proyectos.filter(p => p.estado !== 'archivado');
+    const activos = proyectos.filter(proyectoRecibeTareaRapida);
     return (
         <BottomSheet open onClose={onClose} label="Mover a un proyecto" style={{ maxWidth: 520 }}>
             <div style={{ padding: '14px 20px 8px', display: 'flex', flexDirection: 'column', gap: 12 }}>

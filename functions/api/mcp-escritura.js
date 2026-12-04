@@ -16,7 +16,7 @@
 
 import { crearDoc, actualizarDoc, borrarDoc, leerDoc, consultar, consultarRango, commit, idAutomatico } from '../lib/firestore.js';
 import { calcStreak, HABIT_EMOJIS } from '../../src/lib/finanzas.js';
-import { REPETIR } from '../../src/lib/proyectos.js';
+import { REPETIR, ESTADOS_PROYECTO_VALORES, estadoProyecto } from '../../src/lib/proyectos.js';
 import { describirRegla } from '../../src/lib/reglas.js';
 import { HERRAMIENTAS_FINANZAS } from './mcp-finanzas.js';
 import {
@@ -123,8 +123,8 @@ const HERRAMIENTAS_GENERALES = [
             return { mensaje: `Proyecto creado: ${nombre}`, datos: { proyecto: { id: nuevo, ...datos } } };
         }),
     herramienta('actualizar_proyecto', 'Actualizar proyecto',
-        'Cambia nombre, emoji, color o descripción de un proyecto, o lo archiva / reactiva (estado).',
-        obj({ id: P.id('del proyecto'), nombre: { type: 'string' }, emoji: { type: 'string' }, color: { type: 'string', enum: COLORES_RUTINA }, descripcion: { type: 'string', description: '"" la deja vacía.' }, estado: { type: 'string', enum: ['activo', 'archivado'] } }, ['id']), EDITAR,
+        'Cambia nombre, emoji, color o descripción de un proyecto, o su estado: activo (En curso), pausado, aplazado, terminado o archivado.',
+        obj({ id: P.id('del proyecto'), nombre: { type: 'string' }, emoji: { type: 'string' }, color: { type: 'string', enum: COLORES_RUTINA }, descripcion: { type: 'string', description: '"" la deja vacía.' }, estado: { type: 'string', enum: ESTADOS_PROYECTO_VALORES } }, ['id']), EDITAR,
         async (db, a) => {
             const p = await leerExistente(db, 'proyectos', a.id, 'un proyecto');
             const cambios = {};
@@ -135,10 +135,10 @@ const HERRAMIENTAS_GENERALES = [
             if (dado(a.emoji)) cambios.emoji = texto(a.emoji, 'emoji', MAX.emoji);
             if (dado(a.color)) cambios.color = enumerado(a.color, 'color', COLORES_RUTINA);
             if (a.descripcion !== undefined) cambios.descripcion = textoOVacio(a.descripcion, 'descripcion', MAX.descripcion, { multilinea: true });
-            if (dado(a.estado)) cambios.estado = enumerado(a.estado, 'estado', ['activo', 'archivado']);
+            if (dado(a.estado)) cambios.estado = enumerado(a.estado, 'estado', ESTADOS_PROYECTO_VALORES);
             if (!Object.keys(cambios).length) falla('No indicaste ningún cambio.');
             const doc = await db.actualizar('proyectos', p.id, cambios);
-            return { mensaje: cambios.estado === 'archivado' ? 'Proyecto archivado.' : 'Proyecto actualizado.', datos: { proyecto: { id: doc.id, nombre: doc.nombre ?? null, emoji: doc.emoji ?? null, color: doc.color ?? null, descripcion: doc.descripcion ?? '', estado: doc.estado || 'activo' } } };
+            return { mensaje: cambios.estado === 'archivado' ? 'Proyecto archivado.' : 'Proyecto actualizado.', datos: { proyecto: { id: doc.id, nombre: doc.nombre ?? null, emoji: doc.emoji ?? null, color: doc.color ?? null, descripcion: doc.descripcion ?? '', estado: estadoProyecto(doc) } } };
         }),
 
     // --- Tareas de proyectos ---

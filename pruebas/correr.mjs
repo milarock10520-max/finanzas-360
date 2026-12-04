@@ -20,6 +20,12 @@ for (const f of ['functions/api/mcp.js', 'functions/api/mcp-oauth.js', 'function
 }
 
 const salida = path.join(tmp, 'mcp.prueba.bundle.mjs');
+const salidaLib = path.join(tmp, 'proyectos.prueba.bundle.mjs');
+// Pruebas de lógica pura (src/lib y programador): no necesitan los plugins de abajo.
+await build({
+    entryPoints: [path.join(raiz, 'pruebas', 'proyectos.prueba.mjs')],
+    bundle: true, format: 'esm', platform: 'node', target: 'node20', outfile: salidaLib, logLevel: 'error',
+});
 await build({
     entryPoints: [path.join(raiz, 'pruebas', 'mcp.prueba.mjs')],
     bundle: true, format: 'esm', platform: 'node', target: 'node20', outfile: salida, logLevel: 'error',
@@ -34,5 +40,5 @@ await build({
 });
 
 // F360_RAIZ: las pruebas leen src/App.jsx para comparar con la cascada real de la app.
-const r = spawnSync(process.execPath, ['--test', salida], { stdio: 'inherit', env: { ...process.env, F360_RAIZ: raiz } });
+const r = spawnSync(process.execPath, ['--test', salida, salidaLib], { stdio: 'inherit', env: { ...process.env, F360_RAIZ: raiz } });
 process.exit(r.status ?? 1);

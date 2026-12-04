@@ -25,7 +25,7 @@
 import { dateKey, calcStreak, esGastoConsumo, abonadoDelMes } from './finanzas';
 import { esPosicionInversion, aportesDe, depositado } from './inversiones';
 import { saldoDeuda } from './deudas';
-import { REPETIR } from './proyectos';
+import { REPETIR, ESTADOS_PROYECTO_VALORES, estadoProyecto } from './proyectos';
 
 const API = 'https://sheets.googleapis.com/v4/spreadsheets';
 export const SCOPE_HOJA = 'https://www.googleapis.com/auth/drive.file';
@@ -369,7 +369,7 @@ const PESTANAS = [
         columnas: [
             col('Emoji', p => p.emoji || '', v => ({ emoji: norm(v) })),
             col('Nombre', p => p.nombre || '', v => ({ nombre: aTexto(v, 'Nombre') })),
-            col('Estado proyecto', p => p.estado || 'activo', v => ({ estado: enumDe(['activo', 'archivado'], 'Estado')(v) })),
+            col('Estado proyecto', p => estadoProyecto(p), v => ({ estado: enumDe(ESTADOS_PROYECTO_VALORES, 'Estado')(v) })),
             col('Tareas pendientes', (p, c) => c.items.filter(i => i.proyectoId === p.id && i.tipo === 'tarea' && i.estado === 'pendiente').length),
             col('En curso', (p, c) => c.items.filter(i => i.proyectoId === p.id && i.tipo === 'tarea' && i.estado === 'en_curso').length),
             col('Hechas', (p, c) => c.items.filter(i => i.proyectoId === p.id && i.tipo === 'tarea' && i.estado === 'hecha').length),
@@ -487,6 +487,7 @@ const LEEME = [
     ['• Presupuesto por abonos (mercado, gasolina…): escribe cada compra en "Abonar ahora" del ítem; se registra como gasto y "Abonado este mes" muestra lo que llevas.'],
     ['• Tareas rápidas (cosas pequeñas por hacer: comprar pañales…): agrega una fila con la tarea; marca TRUE en "Hecha" cuando esté lista.'],
     ['• Recordatorio de una tarea de proyecto: escribe fecha y hora en "Recordatorio" (AAAA-MM-DD HH:MM) y llega como notificación al celular; déjalo vacío para quitarlo.'],
+    ['• Proyectos: "Estado proyecto" puede ser activo (En curso), pausado, aplazado, terminado o archivado. Solo los activos salen en "Esta semana" y mandan recordatorios.'],
     ['• Tareas de proyectos: "Fecha" es cuándo vence y "La hago el" el día planeado para trabajarla. "Repetir" (diaria, semanal, quincenal, mensual, anual) crea la siguiente al marcarla hecha.'],
     ['• Activos (carro, computador, casa propia…): son patrimonio, no tocan el saldo. Actualiza su "Valor actual" cuando cambie.'],
     ['• La columna Estado y la pestaña Historial dicen si cada cambio se aplicó o por qué no.'],
@@ -500,7 +501,7 @@ const LEEME = [
     ['Nunca se exportan: contraseñas de la bóveda, credenciales de proyectos ni el chat del coach.'],
 ];
 
-const LEEME_V = 6; // subir al cambiar LEEME: la pestaña se reescribe en la próxima sincronización
+const LEEME_V = 7; // subir al cambiar LEEME: la pestaña se reescribe en la próxima sincronización
 const HISTORIAL_ENC =['Fecha y hora', 'Pestaña', 'Acción', 'Registro', 'Detalle', 'Resultado'];
 const FIJAS = ['Léeme', 'Resumen'];
 const todasLasPestanas = () => [...FIJAS, ...PESTANAS.map(p => p.titulo), 'Historial'];

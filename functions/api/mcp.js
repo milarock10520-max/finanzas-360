@@ -21,6 +21,7 @@ import { esPosicionInversion, aportesDe, depositado } from '../../src/lib/invers
 import { esGastoConsumo, aporteSugeridoMeta, estadoMeta, calcStreak, abonadoDelMes } from '../../src/lib/finanzas.js';
 import { saldoDeuda } from '../../src/lib/deudas.js';
 import { describirRegla } from '../../src/lib/reglas.js';
+import { ESTADOS_PROYECTO_VALORES, estadoProyecto, proyectoVisible } from '../../src/lib/proyectos.js';
 
 const VERSIONES = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const ZONA = 'America/Bogota';
@@ -295,19 +296,20 @@ const HERRAMIENTAS = [
         inputSchema: esquema({
             proyecto: { type: 'string', description: 'Project id or exact name (proyecto). Defaults to all active projects.' },
             incluir_hechas: { type: 'boolean', description: 'Include tasks already done (default false).' },
+            estado: { type: 'string', enum: ESTADOS_PROYECTO_VALORES.filter(e => e !== 'archivado'), description: 'Only projects in this state: activo (En curso), pausado, aplazado or terminado. Defaults to all except archived.' },
         }),
         colecciones: ['proyectos', 'proyecto_items'],
         run: ({ proyectos, proyecto_items }, args) => {
             const filtro = typeof args.proyecto === 'string' ? args.proyecto.trim() : '';
             const orden = { alta: 0, media: 1, baja: 2 };
-            const activos = proyectos.filter(p => p.estado !== 'archivado').filter(p => !filtro || p.id === filtro || sinTilde(p.nombre) === sinTilde(filtro));
+            const activos = proyectos.filter(proyectoVisible).filter(p => !args.estado || estadoProyecto(p) === args.estado).filter(p => !filtro || p.id === filtro || sinTilde(p.nombre) === sinTilde(filtro));
             return {
                 proyectos: activos.map(p => {
                     // Solo tareas, avances y metas, con campos elegidos (nunca contactos, archivos, enlaces, notas ni el mapa).
                     const items = proyecto_items.filter(i => i.proyectoId === p.id);
                     const tareas = items.filter(i => i.tipo === 'tarea');
                     return {
-                        id: p.id, nombre: p.nombre || '', emoji: p.emoji || null,
+                        id: p.id, nombre: p.nombre || '', emoji: p.emoji || null, estado: estadoProyecto(p),
                         tareas_pendientes: tareas.filter(t => t.estado !== 'hecha').length,
                         tareas_hechas: tareas.filter(t => t.estado === 'hecha').length,
                         tareas: tareas.filter(t => args.incluir_hechas === true || t.estado !== 'hecha')
