@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { Plus, Trash2, CheckCircle2, ArrowRightCircle, RotateCcw, Edit2, X, Shield, Eye, EyeOff, Lock, Copy, KeyRound, Search, Circle, Archive, FolderKanban, Server, FileCode, ChevronRight, ChevronDown, Bell, BellRing, ListChecks, Repeat, AlignLeft } from 'lucide-react';
 import { TareaDetalleSheet, AgendaSemana, CalendarioProyecto, ChipFecha } from './ProyectoTarea';
 import { ArchivosProyecto, MapaMental, ContactosProyecto } from './ProyectoRecursos';
-import { REPETIR, agendaSemana } from '../lib/proyectos';
+import { REPETIR, agendaSemana, ESTADOS_PROYECTO, estadoProyecto, proyectoEnCurso, proyectoVisible, infoEstadoProyecto, ordenarProyectos, contarPorEstado } from '../lib/proyectos';
 import { ScreenHeader, BottomSheet } from '../ui/f360.jsx';
 import { PlusToggle } from '../components/comunes';
 import { decryptText, encryptText } from '../lib/boveda';
@@ -558,8 +558,8 @@ export const ProyectoDetail = ({ proyecto, items, todosLosItems = [], credencial
             <ScreenHeader title={proyecto.nombre} onBack={onBack} right={
                 <>
                     <button type="button" className="icon-btn" onClick={onEdit} aria-label="Editar proyecto"><Edit2 size={17} aria-hidden="true" /></button>
-                    <button type="button" className="icon-btn" aria-label={proyecto.estado === 'archivado' ? 'Desarchivar' : 'Archivar'}
-                        onClick={() => genericUpdate('proyectos', proyecto.id, { estado: proyecto.estado === 'archivado' ? 'activo' : 'archivado' })}>
+                    <button type="button" className="icon-btn" aria-label={estadoProyecto(proyecto) === 'archivado' ? 'Desarchivar' : 'Archivar'}
+                        onClick={() => genericUpdate('proyectos', proyecto.id, { estado: estadoProyecto(proyecto) === 'archivado' ? 'activo' : 'archivado' })}>
                         <Archive size={17} aria-hidden="true" />
                     </button>
                 </>
@@ -570,9 +570,27 @@ export const ProyectoDetail = ({ proyecto, items, todosLosItems = [], credencial
                     <span className="tile" style={{ background: 'var(--surface-2)', fontSize: 22 }}>{proyecto.emoji}</span>
                     <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
                         <span style={{ fontSize: 14, color: 'var(--text-2)', lineHeight: 1.45 }}>{proyecto.descripcion || 'Sin descripción'}</span>
-                        {proyecto.estado === 'archivado' && <span className="eyebrow">Archivado</span>}
                     </div>
                 </div>
+                {estadoProyecto(proyecto) === 'archivado' ? (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                        <span className="eyebrow">Archivado</span>
+                        <button type="button" className="chip" onClick={() => genericUpdate('proyectos', proyecto.id, { estado: 'activo' })}>Desarchivar (vuelve a En curso)</button>
+                    </div>
+                ) : (
+                    <div className="hscroll" role="radiogroup" aria-label="Estado del proyecto" style={{ margin: "0 -16px", padding: "0 16px" }}>
+                        {ESTADOS_PROYECTO.map(e => {
+                            const on = estadoProyecto(proyecto) === e.id;
+                            return (
+                                <button key={e.id} type="button" role="radio" aria-checked={on} className="chip"
+                                    onClick={() => { if (!on) genericUpdate('proyectos', proyecto.id, { estado: e.id }); }}
+                                    style={on ? { background: e.fondo, color: e.color, borderColor: e.color, fontWeight: 800 } : undefined}>
+                                    <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: '50%', background: e.color, flexShrink: 0 }} />{e.etiqueta}
+                                </button>
+                            );
+                        })}
+                    </div>
+                )}
                 {tareas.length > 0 && (
                     <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                         <div className="bar" style={{ flex: 1 }}><i style={{ width: `${pct}%`, background: 'var(--income)' }} /></div>
@@ -817,10 +835,16 @@ export const ProyectosSection = ({ abrirProyectoId = null, onProyectoAbierto, pr
     const [showArchived, setShowArchived] = useState(false);
     const [vistaLista, setVistaLista] = useState('proyectos'); // 'proyectos' | 'semana'
     const [tareaSemanaId, setTareaSemanaId] = useState(null);
+    const [filtroEstado, setFiltroEstado] = useState('todos'); // 'todos' | id de estado
     const atrasadasSemana = agendaSemana(proyectoItems, proyectos).atrasadas.length;
 
-    const activos = proyectos.filter(p => p.estado !== 'archivado');
-    const archivados = proyectos.filter(p => p.estado === 'archivado');
+    const visibles = proyectos.filter(proyectoVisible);
+    const enCurso = visibles.filter(proyectoEnCurso).length;
+    const archivados = proyectos.filter(p => !proyectoVisible(p));
+    const porEstado = contarPorEstado(visibles);
+    const estadosPresentes = ESTADOS_PROYECTO.filter(e => porEstado[e.id] > 0);
+    const filtroActivo = filtroEstado !== 'todos' && porEstado[filtroEstado] > 0 ? filtroEstado : 'todos';
+    const activos = ordenarProyectos(visibles).filter(p => filtroActivo === 'todos' || estadoProyecto(p) === filtroActivo);
     const proyectoActual = proyectos.find(p => p.id === selectedProjectId);
 
     // Al tocar el recordatorio de una tarea se abre su proyecto (cuando ya cargaron los proyectos).
@@ -875,13 +899,18 @@ export const ProyectosSection = ({ abrirProyectoId = null, onProyectoAbierto, pr
             const t = i.movedAt || i.createdAt || '';
             return t > max ? t : max;
         }, p.createdAt || '');
+        const info = infoEstadoProyecto(p);
+        const terminado = estadoProyecto(p) === 'terminado';
         return (
             <button type="button" onClick={() => setSelectedProjectId(p.id)} className="card lift rise"
-                style={{ animationDelay: `${0.2 + index * 0.05}s`, padding: 16, width: '100%', display: 'flex', flexDirection: 'column', gap: 14, textAlign: 'left', color: 'var(--text)', cursor: 'pointer' }}>
+                style={{ animationDelay: `${0.2 + index * 0.05}s`, opacity: terminado ? .6 : undefined, padding: 16, width: '100%', display: 'flex', flexDirection: 'column', gap: 14, textAlign: 'left', color: 'var(--text)', cursor: 'pointer' }}>
                 <span style={{ display: 'flex', alignItems: 'center', gap: 12, width: '100%' }}>
                     <span className="tile" style={{ background: 'var(--surface-2)', fontSize: 20 }}>{p.emoji}</span>
                     <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
                         <span style={{ fontSize: 15, fontWeight: 800, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.nombre}</span>
+                        {info && info.id !== 'activo' && (
+                            <span style={{ alignSelf: 'flex-start', fontSize: 11.5, fontWeight: 800, padding: '2px 8px', borderRadius: 999, background: info.fondo, color: info.color }}>{info.etiqueta}</span>
+                        )}
                         <span style={{ fontSize: 13, color: 'var(--text-3)' }}>Actividad {tiempoRelativo(ultima)}</span>
                     </span>
                     <ChevronRight size={18} color="var(--text-3)" aria-hidden="true" />
@@ -904,12 +933,12 @@ export const ProyectosSection = ({ abrirProyectoId = null, onProyectoAbierto, pr
                 <div className="grid-lines" />
                 <span className="tile" style={{ width: 52, height: 52, borderRadius: 16, background: 'rgba(255,255,255,.1)', color: '#fff' }}><FolderKanban size={24} aria-hidden="true" /></span>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                    <span className="num" style={{ fontSize: 28, fontWeight: 700, lineHeight: 1 }}>{activos.length}</span>
-                    <span style={{ fontSize: 13, fontWeight: 700, color: 'rgba(255,255,255,.72)' }}>{activos.length === 1 ? 'proyecto activo' : 'proyectos activos'}</span>
+                    <span className="num" style={{ fontSize: 28, fontWeight: 700, lineHeight: 1 }}>{enCurso}</span>
+                    <span style={{ fontSize: 13, fontWeight: 700, color: 'rgba(255,255,255,.72)' }}>{enCurso === 1 ? 'proyecto en curso' : 'proyectos en curso'}</span>
                 </div>
             </section>
 
-            {activos.length > 0 && (
+            {visibles.length > 0 && (
                 <div className="seg rise d3" role="tablist" aria-label="Vista de proyectos" style={{ marginTop: 14 }}>
                     <span className="thumb" style={{ transform: vistaLista === 'semana' ? 'translateX(100%)' : 'translateX(0)' }} />
                     <button type="button" role="tab" aria-selected={vistaLista === 'proyectos'} className={vistaLista === 'proyectos' ? 'on' : ''} onClick={() => setVistaLista('proyectos')}>Proyectos</button>
@@ -920,11 +949,20 @@ export const ProyectosSection = ({ abrirProyectoId = null, onProyectoAbierto, pr
                 </div>
             )}
 
-            {activos.length === 0 && (
+            {vistaLista === 'proyectos' && estadosPresentes.length > 1 && (
+                <div className="hscroll rise d3" role="group" aria-label="Filtrar por estado" style={{ marginTop: 14 }}>
+                    <button type="button" className={`chip ${filtroActivo === 'todos' ? 'on' : ''}`} aria-pressed={filtroActivo === 'todos'} onClick={() => setFiltroEstado('todos')}>Todos ({visibles.length})</button>
+                    {estadosPresentes.map(e => (
+                        <button key={e.id} type="button" className={`chip ${filtroActivo === e.id ? 'on' : ''}`} aria-pressed={filtroActivo === e.id} onClick={() => setFiltroEstado(e.id)}>{e.plural} ({porEstado[e.id]})</button>
+                    ))}
+                </div>
+            )}
+
+            {visibles.length === 0 && (
                 <p style={{ textAlign: 'center', color: 'var(--text-3)', marginTop: 24, fontSize: 14, lineHeight: 1.5 }}>Crea tu primer proyecto laboral con +: tendrá su tablero de tareas, bitácora de avances, notas y metas.</p>
             )}
 
-            {vistaLista === 'semana' && activos.length > 0 ? (
+            {vistaLista === 'semana' && visibles.length > 0 ? (
                 <div style={{ marginTop: 14 }}>
                     <AgendaSemana proyectos={proyectos} items={proyectoItems} onAbrirTarea={(t) => setTareaSemanaId(t.id)} />
                     {tareaSemanaId && (

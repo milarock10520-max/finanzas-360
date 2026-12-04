@@ -5,6 +5,7 @@ import { Plus, Check, Trash2, ChevronDown, Bell, FolderInput } from 'lucide-reac
 import { ScreenHeader } from '../ui/f360.jsx';
 import { Switch } from '../components/comunes';
 import { MoverAProyectoSheet } from './ProyectoTarea';
+import { proyectoRecibeTareaRapida } from '../lib/proyectos';
 
 const hace = (iso) => {
     if (!iso) return '';
@@ -26,7 +27,7 @@ export const TareasRapidas = ({ tareas = [], proyectos = [], aviso = null, gener
     const [editando, setEditando] = useState(null);
     const [textoEdit, setTextoEdit] = useState('');
     const [moviendo, setMoviendo] = useState(null); // tarea que se manda a un proyecto
-    const hayProyectos = proyectos.some(p => p.estado !== 'archivado');
+    const hayProyectos = proyectos.some(proyectoRecibeTareaRapida);
 
     const pendientes = tareas.filter(t => !t.hecha).sort((a, b) => (b.creada || '').localeCompare(a.creada || ''));
     const hechas = tareas.filter(t => t.hecha).sort((a, b) => (b.hechaEn || '').localeCompare(a.hechaEn || ''));

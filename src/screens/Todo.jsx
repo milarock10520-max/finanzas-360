@@ -4,6 +4,7 @@ import { ScreenHeader, fmtCOP } from '../ui/f360.jsx';
 import { Capacitor } from '@capacitor/core';
 import { dateKey } from '../lib/finanzas';
 import { estadoCuentas } from '../lib/cuentas';
+import { proyectoEnCurso } from '../lib/proyectos';
 
 // =============================================
 // === TODO: cuadrícula de módulos ===
@@ -57,7 +58,7 @@ export const ModulosView = ({ onOpen, onBack, onLogout, user, totalInvertido, to
     const diaHoy = new Date().getDay();
     const bloquesHoy = rutina.filter(b => b.dia === diaHoy).length;
     const nombreDia = new Date().toLocaleDateString('es-CO', { weekday: 'long' });
-    const activos = proyectos.filter(p => p.estado !== 'archivado').length;
+    const activos = proyectos.filter(proyectoEnCurso).length;
     const hechos = habitos.filter(h => (h.historial || []).includes(hoy)).length;
 
     const todos = [

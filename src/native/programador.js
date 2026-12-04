@@ -10,6 +10,7 @@
 // Los avisos inmediatos (topes de gasto) usan su propio rango (3000+) y quedan fuera.
 
 import { Capacitor } from '@capacitor/core';
+import { proyectoEnCurso } from '../lib/proyectos';
 import { traerEventos, traerTareas, construirCuerpo, conSonido } from './notificaciones';
 
 const LIMITE = 56;          // deja 8 libres para avisos inmediatos
@@ -141,11 +142,11 @@ export function calcularOcurrencias({ recordatorios = [], habitos = [], tareas =
     pagos.forEach(p => { if (p.at) add(p.at, p.title, p.body, `pago-${p.tag || p.title}-${p.at.getTime()}`); });
 
     // Tareas de proyectos con recordatorio (fecha y hora locales "AAAA-MM-DDTHH:MM"). Solo si la
-    // tarea no está hecha y el proyecto no está archivado. Tocarla abre el proyecto.
+    // tarea no está hecha y el proyecto está En curso (pausado, aplazado, terminado o archivado no avisa). Tocarla abre el proyecto.
     proyectoItems.forEach(t => {
         if (t.tipo !== 'tarea' || !t.recordatorio || t.estado === 'hecha') return;
         const p = proyectos.find(x => x.id === t.proyectoId);
-        if (!p || p.estado === 'archivado') return;
+        if (!p || !proyectoEnCurso(p)) return;
         const at = fechaRecordatorio(t.recordatorio);
         if (at) add(at, `🔔 ${p.emoji ? `${p.emoji} ` : ''}${p.nombre || 'Proyecto'}`, t.titulo || 'Tarea pendiente', `proy-${t.id}`, 'proyectos', p.id);
     });

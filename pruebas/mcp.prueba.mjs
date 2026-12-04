@@ -967,6 +967,16 @@ test('las 8 herramientas de lectura devuelven lo mismo que antes más id', async
     assert.ok(hrr.recordatorios.some(r => r.id === 'sistema-tareas'));
 });
 
+test('proyectos (lectura): incluye estado y filtra por estado sin quitar lo que ya devolvía', async () => {
+    sembrar('uidA', 'proyectos', 'pr3', { nombre: 'Pausa', estado: 'pausado' });
+    sembrar('uidA', 'proyectos', 'pr4', { nombre: 'Sin estado' });
+    const todos = (await llamar(TOKEN_R, 'proyectos', {})).structuredContent.proyectos;
+    assert.deepEqual(todos.map(p => [p.id, p.estado]).sort(), [['pr1', 'activo'], ['pr3', 'pausado'], ['pr4', 'activo']]);
+    const pausados = (await llamar(TOKEN_R, 'proyectos', { estado: 'pausado' })).structuredContent.proyectos;
+    assert.deepEqual(pausados.map(p => p.id), ['pr3']);
+    assert.deepEqual((await llamar(TOKEN_R, 'proyectos', { estado: 'archivado' })).structuredContent.proyectos, [], 'los archivados siguen sin salir');
+});
+
 test('tareas_rapidas y proyectos (sin contactos, archivos, notas ni mapa)', async () => {
     const t = (await llamar(TOKEN_R, 'tareas_rapidas', {})).structuredContent;
     assert.deepEqual(t.tareas.map(x => x.id), ['t1']);
@@ -1484,6 +1494,18 @@ test('proyectos: crear, actualizar (nunca el mapa), archivar', async () => {
     assert.equal(p.nombre, 'Casa nueva'); assert.equal(p.estado, 'archivado');
     assert.deepEqual(p.mapa, { nodos: ['secreto-del-mapa'] }, 'el mapa no se toca');
     err(await llamar(TOKEN_W, 'crear_avance_proyecto', { proyecto: 'pr1', texto: 'x' }), /archivado/);
+    sc(await llamar(TOKEN_W, 'actualizar_proyecto', { id: 'pr1', estado: 'activo' }));
+    // Estados de trabajo: los 5 valores se aceptan, otro se rechaza
+    for (const estado of ['pausado', 'aplazado', 'terminado', 'archivado', 'activo']) {
+        const s2 = sc(await llamar(TOKEN_W, 'actualizar_proyecto', { id: 'pr1', estado }));
+        assert.equal(s2.proyecto.estado, estado); assert.equal(doc('uidA', 'proyectos', 'pr1').estado, estado);
+    }
+    err(await llamar(TOKEN_W, 'actualizar_proyecto', { id: 'pr1', estado: 'cancelado' }), /estado/);
+    const enumTool = (await rpc(TOKEN_W, 'tools/list', {})).json.result.tools.find(t => t.name === 'actualizar_proyecto').inputSchema.properties.estado.enum;
+    assert.deepEqual(enumTool, ['activo', 'pausado', 'aplazado', 'terminado', 'archivado']);
+    // Un proyecto pausado sigue aceptando tareas (solo el archivado las rechaza)
+    sc(await llamar(TOKEN_W, 'actualizar_proyecto', { id: 'pr1', estado: 'terminado' }));
+    sc(await llamar(TOKEN_W, 'crear_tarea_proyecto', { proyecto: 'pr1', titulo: 'sigue editable' }));
     sc(await llamar(TOKEN_W, 'actualizar_proyecto', { id: 'pr1', estado: 'activo' }));
     const r = JSON.stringify(await llamar(TOKEN_W, 'actualizar_proyecto', { id: 'pr1', descripcion: '' }));
     assert.ok(!r.includes('secreto-del-mapa'));

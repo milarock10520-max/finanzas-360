@@ -15,6 +15,39 @@ export const REPETIR = {
     anual: 'Cada año',
 };
 
+// --- Estado del proyecto (campo `estado` de la colección proyectos) ---
+// 'activo' se muestra como "En curso" (el valor guardado no se renombra). 'archivado' queda aparte:
+// no es un estado de trabajo, es guardar el proyecto fuera de la vista.
+export const ESTADOS_PROYECTO = [
+    { id: 'activo', etiqueta: 'En curso', plural: 'En curso', color: 'var(--primary)', fondo: 'var(--primary-soft)' },
+    { id: 'pausado', etiqueta: 'Pausado', plural: 'Pausados', color: 'var(--warn)', fondo: 'var(--warn-soft)' },
+    { id: 'aplazado', etiqueta: 'Aplazado', plural: 'Aplazados', color: 'var(--violet)', fondo: 'var(--violet-soft)' },
+    { id: 'terminado', etiqueta: 'Terminado', plural: 'Terminados', color: 'var(--income)', fondo: 'var(--income-soft)' },
+];
+// Todos los valores que acepta el campo (hoja de Gemini y conector MCP).
+export const ESTADOS_PROYECTO_VALORES = [...ESTADOS_PROYECTO.map(e => e.id), 'archivado'];
+
+// Sin estado o con un valor desconocido cuenta como 'activo' (proyectos viejos).
+export const estadoProyecto = (p) => {
+    const e = p && p.estado;
+    return e === 'archivado' || ESTADOS_PROYECTO.some(x => x.id === e) ? e : 'activo';
+};
+// Solo En curso: agenda, recordatorios y el contador de proyectos activos.
+export const proyectoEnCurso = (p) => estadoProyecto(p) === 'activo';
+// Todo menos archivados.
+export const proyectoVisible = (p) => estadoProyecto(p) !== 'archivado';
+// A cuáles se puede mandar una tarea rápida: En curso, Pausados y Aplazados.
+export const proyectoRecibeTareaRapida = (p) => ['activo', 'pausado', 'aplazado'].includes(estadoProyecto(p));
+// Datos de un estado (etiqueta y colores), o null si es archivado.
+export const infoEstadoProyecto = (p) => ESTADOS_PROYECTO.find(e => e.id === estadoProyecto(p)) || null;
+// Lista ordenada por estado (En curso, Pausados, Aplazados, Terminados); dentro de cada uno conserva el orden original.
+export const ordenarProyectos = (lista = []) => {
+    const rango = (p) => Math.max(0, ESTADOS_PROYECTO.findIndex(e => e.id === estadoProyecto(p)));
+    return lista.map((p, i) => [p, i]).sort((a, b) => rango(a[0]) - rango(b[0]) || a[1] - b[1]).map(x => x[0]);
+};
+// Cuántos proyectos hay por estado de trabajo (sin contar archivados).
+export const contarPorEstado = (proyectos = []) => Object.fromEntries(ESTADOS_PROYECTO.map(e => [e.id, proyectos.filter(p => estadoProyecto(p) === e.id).length]));
+
 const pad = (n) => String(n).padStart(2, '0');
 export const ymdLocal = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 export const deYmd = (s) => {
@@ -108,10 +141,10 @@ export function textoFecha(ymd, hoy = new Date()) {
 // Fecha con la que una tarea entra a la agenda: el día que la vas a hacer, o si no, cuando vence.
 export const fechaAgenda = (t) => t.planeada || t.vence || null;
 
-// "Esta semana": tareas sin terminar de proyectos activos, de hoy a 6 días adelante.
+// "Esta semana": tareas sin terminar de proyectos En curso, de hoy a 6 días adelante.
 // Lo atrasado (día planeado o vencimiento ya pasados) va aparte, arriba.
 export function agendaSemana(items = [], proyectos = [], hoy = new Date(), dias = 7) {
-    const activos = new Map(proyectos.filter(p => p.estado !== 'archivado').map(p => [p.id, p]));
+    const activos = new Map(proyectos.filter(proyectoEnCurso).map(p => [p.id, p]));
     const h = ymdLocal(hoy);
     const fin = new Date(hoy); fin.setDate(fin.getDate() + dias - 1);
     const finYmd = ymdLocal(fin);

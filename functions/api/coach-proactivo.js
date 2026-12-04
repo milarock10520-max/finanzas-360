@@ -22,6 +22,7 @@
 //   - FIREBASE_PROJECT_ID / FIREBASE_CLIENT_EMAIL / FIREBASE_PRIVATE_KEY
 
 import { memoriaTexto } from '../../src/coach/memoria.js';
+import { proyectoEnCurso, estadoProyecto } from '../../src/lib/proyectos.js';
 
 const APP_ID = 'mi-finanzas-app-v1';
 
@@ -176,8 +177,12 @@ ${bloquesDe(manana) || '  (sin bloques mañana)'}`;
 }
 
 function seccionProyectos(proyectos, items) {
-    const activos = proyectos.filter(p => p.estado !== 'archivado');
-    if (!activos.length) return 'PROYECTOS LABORALES:\nSin proyectos activos.';
+    const activos = proyectos.filter(proyectoEnCurso);
+    const pausados = proyectos.filter(p => estadoProyecto(p) === 'pausado').length;
+    const aplazados = proyectos.filter(p => estadoProyecto(p) === 'aplazado').length;
+    const otros = [pausados && `${pausados} pausado${pausados === 1 ? '' : 's'}`, aplazados && `${aplazados} aplazado${aplazados === 1 ? '' : 's'}`].filter(Boolean);
+    const nota = otros.length ? `\nFuera de foco (no se trabajan ahora): ${otros.join(', ')}.` : '';
+    if (!activos.length) return `PROYECTOS LABORALES:\nSin proyectos en curso.${nota}`;
     const hoyKey = dateKey();
     const lineas = activos.map(p => {
         const its = items.filter(i => i.proyectoId === p.__id);
@@ -195,7 +200,7 @@ function seccionProyectos(proyectos, items) {
             (avances ? `\n  Últimos avances:\n${avances}` : '') +
             (metas ? `\n  Metas con fecha:\n${metas}` : '');
     });
-    return `PROYECTOS LABORALES ACTIVOS (${activos.length}):\n${lineas.join('\n')}`;
+    return `PROYECTOS LABORALES EN CURSO (${activos.length}):\n${lineas.join('\n')}${nota}`;
 }
 
 // Movimientos de los últimos 12 meses en una línea cada uno (para el análisis profundo).
